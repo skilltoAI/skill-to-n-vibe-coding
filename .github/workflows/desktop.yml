@@ -1,0 +1,36 @@
+name: Build skillto-n-vibe desktop
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/skillto-n-vibe]
+    paths: ['apps/desktop/**', 'crates/**', '.github/workflows/desktop.yml']
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: rustup target add ${{ matrix.target }}
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run tauri build -- --target ${{ matrix.target }} --bundles dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skillto-n-vibe-${{ matrix.target }}-adhoc
+          path: apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 7

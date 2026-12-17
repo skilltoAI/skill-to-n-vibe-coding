@@ -1,0 +1,138 @@
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
+pub const UNIT: u64 = 100_000_000;
+pub const LOGIN: u32 = 1;
+pub const DIRECT: u32 = 2;
+pub const PAY: u32 = 4;
+pub const ACCEPT: u32 = 8;
+pub const CONTROL: u32 = 16;
+pub const HOST: u32 = 32;
+pub const PUBLISH: u32 = 64;
+pub const MAP: u32 = 128;
+pub const REVERSE: u32 = 256;
+pub const TERMINAL: u32 = 512;
+pub const READ: u32 = 1024;
+pub const WRITE: u32 = 2048;
+pub const ALL: u32 = 4095;
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+pub fn nonce() -> String {
+    hex::encode(rand::random::<[u8; 32]>())
+}
+pub fn hash(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(s.as_bytes()))
+}
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub struct Request {
+    pub target: String,
+    pub kind: String,
+    pub route: String,
+    #[serde(default)]
+    pub service: Option<String>,
+    #[serde(default)]
+    pub entry: u16,
+    #[serde(default)]
+    pub confirm: bool,
+    #[serde(default)]
+    pub temporary: bool,
+    #[serde(default)]
+    pub resume: bool,
+    #[serde(default)]
+    pub remember: bool,
+    #[serde(default)]
+    pub limit: u64,
+}
+impl Request {
+    pub fn check(&self, a: u32, b: u32) -> Result<()> {
+        let (src, dst) = match self.kind.as_str() {
+            "desktop" => (CONTROL, HOST),
+            "terminal" => (TERMINAL, TERMINAL),
+            "files" => (READ, READ),
+            "upload" => (WRITE, WRITE),
+            "forward" => (MAP, PUBLISH),
+            "reverse" => (MAP | PUBLISH, REVERSE),
+            _ => anyhow::bail!("unknown business"),
+        };
+        let (s, d) = match self.route.as_str() {
+            "direct" => (DIRECT, DIRECT),
+            "relay" if self.confirm => (PAY, ACCEPT),
+            _ => anyhow::bail!("explicit consent required"),
+        };
+        ensure!(
+            a & (LOGIN | s | src) == LOGIN | s | src && b & (LOGIN | d | dst) == LOGIN | d | dst,
+            "policy denied"
+        );
+        ensure!(!self.temporary || (!self.resume && !self.remember));
+        ensure!(!self.resume || self.remember);
+        ensure!(!self.remember || self.route == "direct" || self.limit > 0);
+        let mapping = matches!(self.kind.as_str(), "forward" | "reverse");
+        ensure!(!self.remember || mapping);
+        ensure!(
+            mapping == self.service.is_some() && mapping == (self.entry != 0),
+            "invalid mapping"
+        );
+        Ok(())
+    }
+}
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct Service {
+    pub id: String,
+    pub owner: String,
+    pub protocol: String,
+    pub port: u16,
+    pub grantee: String,
+    pub name: String,
+}
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Ticket {
+    pub id: String,
+    pub src: String,
+    pub request: Request,
+    pub service: Option<Service>,
+    pub token: String,
+    pub expires: u64,
+}
+impl Ticket {
+    pub fn binding(&self) -> Result<String> {
+        Ok(serde_json::to_string(&(
+            &self.id,
+            &self.src,
+            &self.request,
+            &self.service,
+        ))?)
+    }
+    pub fn key(&self) -> String {
+        hash(
+            &serde_json::to_string(&(
+                &self.src,
+                &self.request.target,
+                &self.request.kind,
+                &self.request.service,
+                self.request.entry,
+            ))
+            .unwrap(),
+        )
+    }
+}
+pub fn verify(key: &str, challenge: &str, sig: &str) -> Result<()> {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let bytes = hex::decode(key)?;
+    let vk = VerifyingKey::from_bytes(bytes.as_slice().try_into()?)?;
+    vk.verify_strict(
+        challenge.as_bytes(),
+        &Signature::from_slice(&hex::decode(sig)?)?,
+    )?;
+    Ok(())
+}
+pub mod agent;
+pub mod link;
+pub mod transfer;
+
+pub mod login;

@@ -1,0 +1,538 @@
+mod relay;
+mod wallet;
+use anyhow::{Context, Result, bail, ensure};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::Html,
+    routing::{get, post},
+};
+use network::*;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value as V, json};
+use std::{
+    collections::HashMap,
+    env,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::watch;
+
+type Shared = Arc<Mutex<Db>>;
+#[derive(Clone)]
+struct Login {
+    sub: String,
+    device: String,
+    expires: u64,
+}
+struct Live {
+    a: Ticket,
+    b: Ticket,
+    started: bool,
+    stop: watch::Sender<bool>,
+    until: u64,
+    allocation: Option<wallet::Allocation>,
+}
+struct Db {
+    sql: Connection,
+    admin: String,
+    cert: String,
+    addr: String,
+    auth: HashMap<String, Login>,
+    challenges: HashMap<String, u64>,
+    live: HashMap<String, Live>,
+}
+fn field<'a>(v: &'a V, k: &str) -> Result<&'a str> {
+    let s = v[k].as_str().context("missing field")?;
+    ensure!(!s.trim().is_empty() && s.len() <= 512, "invalid field");
+    Ok(s)
+}
+fn num(v: &V, k: &str) -> Result<u64> {
+    v[k].as_u64()
+        .filter(|&n| n <= i64::MAX as u64)
+        .context("invalid integer")
+}
+fn audit(db: &Connection, user: &str, event: &str, id: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO audit(actor,event,object) VALUES(?,?,?)",
+        (user, event, id),
+    )?;
+    Ok(())
+}
+fn rows(c: &Connection, q: &str, args: impl rusqlite::Params) -> Result<V> {
+    let mut st = c.prepare(q)?;
+    let names = st
+        .column_names()
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    let list = st
+        .query_map(args, |row| {
+            let mut obj = json!({});
+            for (i, name) in names.iter().enumerate() {
+                obj[name] = match row.get_ref(i)? {
+                    rusqlite::types::ValueRef::Integer(i) => json!(i),
+                    rusqlite::types::ValueRef::Text(s) => json!(String::from_utf8_lossy(s)),
+                    _ => V::Null,
+                };
+            }
+            Ok(obj)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(V::Array(list))
+}
+impl Db {
+    fn new(sql: Connection, admin: String, cert: String, addr: String) -> Result<Self> {
+        sql.execute_batch(include_str!("../../../migrations/001.sql"))?;
+        sql.execute(
+            "UPDATE sessions SET ended=unixepoch(),reason='restart' WHERE ended IS NULL",
+            [],
+        )?;
+        {
+            let tx = sql.unchecked_transaction()?;
+            tx.execute(
+                "UPDATE holds SET state='unknown' WHERE state='creating'",
+                [],
+            )?;
+            let active = rows(&tx, "SELECT id FROM holds WHERE state='active'", [])?;
+            for h in active.as_array().unwrap() {
+                wallet::finalize(&tx, field(h, "id")?)?;
+            }
+            tx.commit()?;
+        }
+        Ok(Self {
+            sql,
+            admin,
+            cert,
+            addr,
+            auth: HashMap::new(),
+            challenges: HashMap::new(),
+            live: HashMap::new(),
+        })
+    }
+    fn policy(&self, id: &str) -> Result<(String, u32, u64, u64)> {
+        Ok(self.sql.query_row("SELECT u.sub,u.policy & d.policy,u.cap,d.cap FROM devices d JOIN users u USING(sub) WHERE d.id=? AND u.enabled=1 AND d.approved=1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get::<_,i64>(2)? as u64,r.get::<_,i64>(3)? as u64)))?)
+    }
+    fn validate(&self, src: &str, r: &Request) -> Result<Option<Service>> {
+        ensure!(src != r.target);
+        let (_, a, _, _) = self.policy(src)?;
+        let (_, b, _, _) = self.policy(&r.target)?;
+        r.check(a, b)?;
+        if let Some(id) = &r.service {
+            let (owner, grantee) = if r.kind == "forward" {
+                (r.target.as_str(), src)
+            } else {
+                (src, r.target.as_str())
+            };
+            let s=self.sql.query_row("SELECT protocol,port,name FROM services WHERE id=? AND owner=? AND grantee=? AND active=1",(id,owner,grantee),|row|Ok(Service{id:id.clone(),owner:owner.into(),grantee:grantee.into(),protocol:row.get(0)?,port:row.get(1)?,name:row.get(2)?}))?;
+            Ok(Some(s))
+        } else {
+            Ok(None)
+        }
+    }
+    fn stop(&mut self, id: &str, reason: &str) -> Result<()> {
+        if let Some(l) = self.live.remove(id) {
+            l.stop.send_replace(true);
+            self.sql.execute(
+                "UPDATE sessions SET ended=unixepoch(),reason=? WHERE id=?",
+                (reason, id),
+            )?;
+            if let Some(a) = l.allocation {
+                a.finish(&mut self.sql, id)?;
+            }
+        }
+        Ok(())
+    }
+    fn sweep(&mut self) -> Result<()> {
+        let ts = now();
+        self.challenges.retain(|_, v| *v > ts);
+        self.auth.retain(|_, v| v.expires > ts);
+        let ids = self
+            .live
+            .iter()
+            .filter(|(_, l)| {
+                l.until <= ts
+                    || self.validate(&l.a.src, &l.a.request).is_err()
+                    || [&l.a.src, &l.a.request.target]
+                        .iter()
+                        .any(|id| !self.auth.values().any(|u| &u.device == *id))
+            })
+            .map(|(k, _)| k.clone())
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.stop(&id, "policy/expiry")?;
+        }
+        Ok(())
+    }
+    fn register(&mut self, sub: &str, name: &str, v: &V) -> Result<V> {
+        let key = field(v, "key")?;
+        let challenge = field(v, "challenge")?;
+        ensure!(
+            self.challenges.remove(challenge).unwrap_or(0) > now(),
+            "challenge expired"
+        );
+        verify(key, challenge, field(v, "signature")?)?;
+        let dev = field(v, "name")?;
+        let tx = self.sql.transaction()?;
+        tx.execute("INSERT INTO users(sub,name) VALUES(?,?) ON CONFLICT(sub) DO UPDATE SET name=excluded.name",(sub,name))?;
+        let id = match tx
+            .query_row(
+                "SELECT id,sub FROM devices WHERE public_key=?",
+                [key],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+        {
+            Some((id, owner)) => {
+                ensure!(owner == sub, "device bound to another account");
+                id
+            }
+            None => {
+                let id = rand::random_range(100000000..1000000000).to_string();
+                tx.execute(
+                    "INSERT INTO devices(id,sub,public_key,name) VALUES(?,?,?,?)",
+                    (&id, sub, key, dev),
+                )?;
+                id
+            }
+        };
+        audit(&tx, sub, "login", &id)?;
+        tx.commit()?;
+        let token = nonce();
+        let expires = now() + 3600;
+        self.auth.insert(
+            hash(&token),
+            Login {
+                sub: sub.into(),
+                device: id.clone(),
+                expires,
+            },
+        );
+        Ok(json!({"id":id,"token":token,"expires":expires,"relay":self.addr,"cert":self.cert}))
+    }
+    fn admin(&mut self, op: &str, v: &V) -> Result<V> {
+        let c = &self.sql;
+        match op {
+            "overview" => {
+                return Ok(json!({
+ "users":rows(c,"SELECT * FROM users",[])?,
+ "devices":rows(c,"SELECT id,sub,name,approved,policy,cap,last_seen FROM devices",[])?,
+ "services":rows(c,"SELECT * FROM services WHERE active=1",[])?,
+ "sessions":rows(c,"SELECT * FROM sessions ORDER BY started DESC LIMIT 500",[])?,
+ "traffic":rows(c,"SELECT * FROM traffic ORDER BY month DESC LIMIT 1000",[])?,
+ "holds":rows(c,"SELECT id,sub,points,used,state,created FROM holds ORDER BY created DESC LIMIT 500",[])?,
+ "audit":rows(c,"SELECT * FROM audit ORDER BY id DESC LIMIT 500",[])?}));
+            }
+            "policy" => {
+                let id = field(v, "id")?;
+                let enabled = v["enabled"].as_bool().context("enabled")?;
+                let p = num(v, "policy")?;
+                ensure!(p <= ALL as u64);
+                let cap = num(v, "cap")?;
+                let n = match field(v, "type")? {
+                    "user" => c.execute(
+                        "UPDATE users SET enabled=?,policy=?,cap=?,department=? WHERE sub=?",
+                        params![
+                            enabled,
+                            p as i64,
+                            cap as i64,
+                            v["department"].as_str().unwrap_or(""),
+                            id
+                        ],
+                    )?,
+                    "device" => c.execute(
+                        "UPDATE devices SET approved=?,policy=?,cap=? WHERE id=?",
+                        params![enabled, p as i64, cap as i64, id],
+                    )?,
+                    _ => bail!("bad type"),
+                };
+                ensure!(n == 1);
+                if !enabled || p & LOGIN as u64 == 0 {
+                    self.auth.retain(|_, u| u.device != id && u.sub != id);
+                }
+            }
+            "revoke" => {
+                c.execute("UPDATE services SET active=0 WHERE id=?", [field(v, "id")?])?;
+            }
+            "stop" => self.stop(field(v, "id")?, "admin")?,
+            _ => bail!("unknown operation"),
+        }
+        audit(&self.sql, "admin", op, field(v, "id")?)?;
+        self.sweep()?;
+        Ok(json!({"ok":true}))
+    }
+    fn call(&mut self, token: &str, op: &str, v: &V) -> Result<V> {
+        if op == "challenge" {
+            ensure!(self.challenges.len() < 2000);
+            let n = nonce();
+            self.challenges.insert(n.clone(), now() + 180);
+            return Ok(json!({"challenge":n}));
+        }
+        if let Some(op) = op.strip_prefix("admin-") {
+            ensure!(
+                !self.admin.is_empty() && hash(token) == self.admin,
+                "administrator required"
+            );
+            return self.admin(op, v);
+        }
+        let user = self
+            .auth
+            .get(&hash(token))
+            .filter(|l| l.expires > now())
+            .context("expired")?
+            .clone();
+        let id = &user.device;
+        let c = &self.sql;
+        if op == "logout" {
+            self.auth.retain(|_, v| &v.device != id);
+            audit(c, &user.sub, "logout", id)?;
+            self.sweep()?;
+            return Ok(json!({}));
+        }
+        if op == "status" {
+            let p = self.policy(id).map(|t| t.1).unwrap_or(0);
+            if p & LOGIN == 0 {
+                return Ok(json!({"approved":false,"id":id}));
+            }
+            c.execute("UPDATE devices SET last_seen=unixepoch() WHERE id=?", [id])?;
+            let tickets: Vec<_> = self
+                .live
+                .values()
+                .filter(|l| !l.started && l.b.request.target == *id)
+                .map(|l| l.b.clone())
+                .collect();
+            let active: Vec<_> = self
+                .live
+                .values()
+                .filter(|l| l.a.src == *id || l.a.request.target == *id)
+                .map(|l| l.a.id.clone())
+                .collect();
+            return Ok(
+                json!({"approved":true,"id":id,"policy":p,"tickets":tickets,"active":active,
+ "devices":rows(c,"SELECT id,d.name,last_seen FROM devices d JOIN users u USING(sub) WHERE approved AND enabled AND (d.policy & u.policy & 1) != 0",[])?,
+ "services":rows(c,"SELECT * FROM services WHERE active AND (owner=? OR grantee=?)",(id,id))?,
+ "traffic":rows(c,"SELECT * FROM traffic WHERE sub=? ORDER BY month DESC LIMIT 200",[&user.sub])?,
+ "account":rows(c,"SELECT u.cap AS user_cap,d.cap AS device_cap,tail FROM users u JOIN devices d USING(sub) WHERE d.id=?",[id])?,
+ "sessions":rows(c,"SELECT * FROM sessions WHERE src=? OR dst=? ORDER BY started DESC LIMIT 60",(id,id))?}),
+            );
+        }
+        let (_, p, _, _) = self.policy(id)?;
+        ensure!(p & LOGIN != 0);
+        match op {
+            "publish" => {
+                ensure!(p & PUBLISH != 0);
+                let proto = field(v, "protocol")?;
+                ensure!(matches!(proto, "tcp" | "udp"));
+                let port = u16::try_from(num(v, "port")?)?;
+                ensure!(port > 0);
+                let peer = field(v, "grantee")?;
+                ensure!(id != peer);
+                self.policy(peer)?;
+                let sid = nonce();
+                c.execute(
+                    "INSERT INTO services(id,owner,name,protocol,port,grantee) VALUES(?,?,?,?,?,?)",
+                    params![sid, id, field(v, "name")?, proto, port, peer],
+                )?;
+                audit(c, id, "publish", &sid)?;
+                Ok(json!({"id":sid}))
+            }
+            "unpublish" => {
+                let sid = field(v, "id")?;
+                ensure!(
+                    c.execute(
+                        "UPDATE services SET active=0 WHERE owner=? AND id=?",
+                        (id, sid)
+                    )? == 1
+                );
+                audit(c, id, op, sid)?;
+                self.sweep()?;
+                Ok(json!({}))
+            }
+            "start" => {
+                let r: Request = serde_json::from_value(v.clone())?;
+                let service = self.validate(id, &r)?;
+                ensure!(
+                    self.live.values().filter(|s| s.a.src == *id).count() < 32,
+                    "too many sessions"
+                );
+                let sid = nonce();
+                let expires = now() + 30;
+                c.execute("INSERT INTO sessions(id,payer,src,dst,kind,route,service,entry) VALUES(?,?,?,?,?,?,?,?)",params![sid,user.sub,id,r.target,r.kind,r.route,r.service,r.entry])?;
+                let a = Ticket {
+                    id: sid.clone(),
+                    src: id.clone(),
+                    request: r,
+                    service,
+                    expires,
+                    token: nonce(),
+                };
+                let mut b = a.clone();
+                b.token = nonce();
+                audit(c, id, op, &sid)?;
+                self.live.insert(
+                    sid,
+                    Live {
+                        a: a.clone(),
+                        b,
+                        started: false,
+                        until: expires,
+                        stop: watch::channel(false).0,
+                        allocation: None,
+                    },
+                );
+                Ok(serde_json::to_value(a)?)
+            }
+            "stop" => {
+                let sid = field(v, "id")?;
+                let l = self.live.get(sid).context("no session")?;
+                ensure!(l.a.src == *id || l.a.request.target == *id);
+                audit(c, id, op, sid)?;
+                self.stop(sid, "user")?;
+                Ok(json!({}))
+            }
+            _ => bail!("invalid operation"),
+        }
+    }
+}
+fn field_long<'a>(v: &'a V, k: &str) -> Result<&'a str> {
+    v[k].as_str().context("token missing")
+}
+fn api(db: Shared, op: String, token: String, v: V) -> Result<V> {
+    if op == "login" {
+        let provider = env::var("SNV_ISSUER")?;
+        ensure!(provider.starts_with("https://") || provider.starts_with("http://127.0.0.1:"));
+        let http = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(8))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let keys: V = http
+            .get(format!("{provider}/oauth2/jwks"))
+            .send()?
+            .error_for_status()?
+            .json()?;
+        let id = login::verify_token(
+            field_long(&v, "id_token")?,
+            &provider,
+            &keys,
+            Some(field(&v, "challenge")?),
+        )?;
+        let claims = login::verify_token(&token, &provider, &keys, None)?;
+        let u: V = http
+            .get(format!("{provider}/oauth2/userinfo"))
+            .bearer_auth(&token)
+            .send()?
+            .error_for_status()?
+            .json()?;
+        let sub = field(&u, "sub")?;
+        ensure!(id["sub"] == sub && claims["sub"] == sub);
+        let mut d = db.lock().unwrap();
+        let mut res = d.register(sub, u["username"].as_str().unwrap_or(sub), &v)?;
+        let auth = d.auth.get_mut(&hash(field(&res, "token")?)).unwrap();
+        auth.expires = auth.expires.min(num(&claims, "exp")?);
+        res["expires"] = json!(auth.expires);
+        return Ok(res);
+    }
+    if op == "balance" {
+        let user = {
+            let d = db.lock().unwrap();
+            let user = d.auth.get(&hash(&token)).context("login")?;
+            ensure!(user.expires > now() && d.policy(&user.device)?.1 & LOGIN != 0);
+            user.sub.clone()
+        };
+        return Ok(json!({"points":wallet::balance(&user)?}));
+    }
+    db.lock().unwrap().call(&token, &op, &v)
+}
+async fn handler(
+    State(db): State<Shared>,
+    Path(op): Path<String>,
+    headers: HeaderMap,
+    Json(v): Json<V>,
+) -> Result<Json<V>, (StatusCode, Json<V>)> {
+    let token = headers
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or("")
+        .to_string();
+    let res = tokio::task::spawn_blocking(move || api(db, op, token, v)).await;
+    match res {
+        Ok(Ok(data)) => Ok(Json(data)),
+        _ => Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"denied_or_invalid_request"})),
+        )),
+    }
+}
+#[tokio::main]
+async fn main() -> Result<()> {
+    let key = env::var("SNV_ADMIN_TOKEN")?;
+    ensure!(key.len() >= 32);
+    let listen: SocketAddr = env::var("SNV_HTTP")
+        .unwrap_or("127.0.0.1:8844".into())
+        .parse()?;
+    ensure!(listen.ip().is_loopback(), "HTTPS reverse proxy required");
+    let (ep, cert) = link::endpoint(
+        env::var("SNV_BIND")
+            .unwrap_or("0.0.0.0:4434".into())
+            .parse()?,
+    )?;
+    let sql = Connection::open(env::var("SNV_DB").unwrap_or("network.sqlite".into()))?;
+    let db = Arc::new(Mutex::new(Db::new(
+        sql,
+        hash(&key),
+        cert,
+        env::var("SNV_RELAY")?,
+    )?));
+    tokio::spawn(relay::serve(ep, db.clone()));
+    let janitor = db.clone();
+    std::thread::spawn(move || {
+        loop {
+            if janitor.lock().unwrap().sweep().is_err() {
+                eprintln!("policy check failed");
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+    let state = db.clone();
+    std::thread::spawn(move || {
+        loop {
+            if wallet::reconcile(&state).is_err() {
+                eprintln!("settlement pending");
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async { Html(include_str!(concat!(env!("OUT_DIR"), "/index.html"))) }),
+        )
+        .route(
+            "/admin.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!(concat!(env!("OUT_DIR"), "/admin.js")),
+                )
+            }),
+        )
+        .route(
+            "/admin.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css")],
+                    include_str!(concat!(env!("OUT_DIR"), "/admin.css")),
+                )
+            }),
+        )
+        .route("/health", get(|| async { "ok" }))
+        .route("/api/v1/{op}", post(handler))
+        .layer(axum::extract::DefaultBodyLimit::max(16384))
+        .with_state(db);
+    axum::serve(tokio::net::TcpListener::bind(listen).await?, app).await?;
+    Ok(())
+}
+#[cfg(test)]
+mod tests;

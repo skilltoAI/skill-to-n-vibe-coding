@@ -1,3 +1,17 @@
 /tcp-tunnel
 /tcp-tunnel.exe
 *.key
+
+/target/
+**/node_modules/
+**/dist/
+**/target/
+*.sqlite*
+*.pem
+.env
+*.p12
+*.pfx
+/release/
+/apps/desktop/src-tauri/gen/
+/apps/desktop/src-tauri/windows/usbip/*.exe
+/apps/desktop/src-tauri/windows/usbip/*.nsh

@@ -1,0 +1,27 @@
+[Unit]
+Description=skillto-n-vibe control and QUIC relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/skillto-n-vibe/skillto-n-vibe-control
+EnvironmentFile=/etc/skillto-n-vibe/service.env
+WorkingDirectory=/var/lib/skillto-n-vibe
+StateDirectory=skillto-n-vibe
+StateDirectoryMode=0700
+DynamicUser=yes
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=384M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
