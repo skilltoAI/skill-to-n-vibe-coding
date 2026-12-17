@@ -10,6 +10,8 @@
 
 在浏览器打开 [企业网络离线演示](company-network-demo.html)，可以用模拟数据查看线路、端口映射和角色权限。页面独立运行。
 
+Airhand v0.4.7 的客户端及共享依赖源码位于 [third_party/airhand](third_party/airhand)。关于自建中继和 Mac 客户端打包，请参阅 [macOS 构建说明](docs/airhand-macos.md)。
+
 ## 编译
 
 需要 Go 1.26。在对应机器上编译，Linux 下可去掉文件名中的 `.exe`。
