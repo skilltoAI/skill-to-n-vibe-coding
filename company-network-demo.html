@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>企业互联 · 线路与权限演示</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#17283f;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+header{background:#102640;color:white}header>div,main{max-width:1190px;margin:auto;padding:0 26px}
+header>div,.row,.flex,nav,.brand{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header>div,.row{justify-content:space-between}header>div{min-height:74px;padding-block:12px}
+.brand{font-size:19px;font-weight:650;letter-spacing:1px}.brand span{color:#bdd4f2;font-size:12px;letter-spacing:0;border:1px solid #47617b;border-radius:6px;padding:2px 8px}
+button,select,input{font:inherit;border:1px solid #d7dfeb;border-radius:7px;padding:7px 13px;background:white;color:#254159;cursor:pointer}
+button{font-weight:550;white-space:nowrap}button:hover{background:#eef5ff;border-color:#83a7ee}button:disabled{opacity:.58;cursor:default}
+.primary{background:#1859d6;color:white;border-color:#1859d6}.primary:hover{background:#1246a8}.danger{color:#b23334}header select,header button{background:#203b58;color:white;border-color:#405a76;font-size:13px}header button:hover{background:#305072}
+main{padding-top:30px;padding-bottom:60px}h1,h2,p{margin:0}h1{font-size:26px;letter-spacing:.5px}h2{font-size:17px}p,small,.muted{color:#61738b;font-size:13px}
+nav{margin:18px 0 20px;border-bottom:1px solid #d7dfeb;gap:24px}nav button{background:none;border:none;border-radius:0;padding:11px 2px;color:#596b84;border-bottom:3px solid transparent}nav button.on{color:#1556d0;border-color:#1556d0}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:18px}.stats div,section{background:white;border:1px solid #e0e5ee;border-radius:12px}
+.stats div{padding:15px 20px}.stats b{display:block;font-size:26px;font-variant-numeric:tabular-nums}.stats span{font-size:12px;color:#62748b;font-weight:500}
+.notice{background:#fffaed;border:1px solid #efdaaa;border-radius:10px;padding:16px 20px;margin-bottom:18px;color:#814710}.notice p{color:#825829;margin-top:3px}
+section{overflow:hidden;margin-bottom:16px}section>.row{padding:18px 20px}article{overflow:auto}table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap}
+td,th{padding:16px 18px;border-top:1px solid #e8edf3;font-size:13px}th{background:#f7f9fc;color:#586c85;font-weight:500;padding-block:11px}td small{display:block;font-size:12px}
+code{font:13px/1.7 Consolas,monospace;color:#2d4361}.tag{display:inline-block;border-radius:6px;padding:3px 8px;color:#087759;background:#e5f7f0;font-size:12px;font-weight:600}.off{color:#58687d;background:#edf1f6}.paid{color:#214dcc;background:#e9efff}.warn{color:#9a5100;background:#fff0d3}
+dialog{max-width:min(460px,94vw);border:0;border-radius:15px;color:inherit;padding:25px;box-shadow:0 16px 70px #0f23374d}dialog::backdrop{background:#0d203c75}
+dialog h2{font-size:20px;margin-bottom:14px}dialog .flex{justify-content:flex-end;margin-top:22px}dialog p{margin:10px 0}dialog label{display:block;margin:12px 0}input[type=checkbox]{accent-color:#1859d6;vertical-align:middle;width:16px;height:16px}input[type=search]{cursor:text;width:220px}
+footer{font-size:12px;color:#687990;line-height:1.9}#toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);background:#132b45;color:white;padding:11px 20px;border-radius:8px;z-index:10}
+@media(max-width:720px){main,header>div{padding-inline:14px}.stats{grid-template-columns:1fr 1fr;gap:8px}.stats div{padding:12px}.stats b{font-size:22px}nav{gap:14px}nav button{font-size:13px}.notice{padding:14px}h1{font-size:22px}td,th{padding:12px}}
+</style>
+<header><div><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="#62d6cc" stroke-width="2.5"><path d="M6 9l18 6-15 10z"/><g fill="#102640"><circle cx="6" cy="9" r="4"/><circle cx="24" cy="15" r="4"/><circle cx="9" cy="25" r="4"/></g></svg>企业互联<span>离线演示 · 模拟数据</span></div>
+<div class="flex"><select id="identity" aria-label="模拟登录身份" onchange="page=0;document.getElementById('toast').hidden=true;render()"></select><button onclick="location.reload()">重置演示</button></div></div></header>
+<main><div class="row"><div><h1 id="title"></h1><p id="intro"></p></div><span class="tag off">东京节点　JP-TYO-01</span></div>
+<nav id="nav"></nav><div id="view"></div>
+<footer>本页只模拟公司网络内的授权服务与连接，不扫描设备。所有演示操作仅保存在当前页面，刷新后清空。<br>示例费率、流量和测速结果均为虚构，未连接服务器，不会扣费。</footer></main>
+<dialog id="box"></dialog><div id="toast" hidden role="status"></div>
+<script>
+const $=id=>document.getElementById(id)
+const users=[
+ {name:'林清',role:'管理员',pc:'CN-SH-01',ip:'10.76.1.11',dept:'IT',paid:true,active:true},
+ {name:'李晨',role:'员工',pc:'CN-HZ-03',ip:'10.76.1.13',dept:'设计',paid:true,active:true},
+ {name:'佐藤',role:'员工',pc:'JP-TK-02',ip:'10.76.2.12',dept:'研发',paid:false,active:true},
+ {name:'周静',role:'审计员',pc:'JP-OS-04',ip:'10.76.2.14',dept:'财务',paid:false,active:true}]
+const flows=[
+ {u:1,d:2,name:'项目文件',port:8443,local:18443,proto:'TCP',speed:'8 Mbps',ping:'128 ms',slow:true},
+ {u:1,d:0,name:'素材库',port:443,local:10443,proto:'TCP',speed:'286 Mbps',ping:'12 ms'},
+ {u:2,d:3,name:'报表服务',port:443,local:11443,proto:'TCP',speed:'164 Mbps',ping:'18 ms'},
+ {u:0,d:2,name:'远程桌面',port:3389,local:13389,proto:'TCP',speed:'3 Mbps',ping:'55 ms'}]
+flows.forEach((f,i)=>Object.assign(f,{id:i,allowed:true,paid:false,live:true}))
+let page=0,events=[],timer
+const me=()=>Number($('identity').value), admin=()=>me()===0, staff=()=>users[me()].role==='员工'
+$('identity').innerHTML=users.map((u,i)=>'<option value="'+i+'">'+u.role+' · '+u.name+'</option>').join('')
+const tag=(s,c='')=>'<span class="tag '+c+'">'+s+'</span>'
+const btn=(title,fn,c='',disabled=false)=>'<button class="'+c+'" onclick="'+fn+'" '+(disabled?'disabled':'')+'>'+title+'</button>'
+const table=(head,rows)=>'<article><table><thead><tr>'+head.map(t=>'<th>'+t+'</th>').join('')+'</tr></thead><tbody>'+(rows.length?rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join(''):'<tr><td colspan="'+head.length+'">暂无记录</td></tr>')+'</tbody></table></article>'
+const panel=(label,body,extra='')=>'<section><div class="row"><h2>'+label+'</h2>'+extra+'</div>'+body+'</section>'
+const enabled=f=>f.allowed&&users[f.u].active&&users[f.d].active
+const canPay=f=>enabled(f)&&users[f.u].paid&&(admin()||f.u===me())
+const service=f=>f.name+'<small>'+users[f.d].pc+' · '+f.proto+'/'+f.port+'</small>'
+const mode=f=>!enabled(f)?tag('已停用','off'):f.paid?tag('东京中继 · 收费','paid'):tag('P2P 直连')
+function log(action,subject){
+ events.unshift([new Date().toLocaleTimeString('zh-CN'),users[me()].name,action,subject])
+ $('toast').textContent=action+' · '+subject;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,2900)
+}
+function popup(title,body,action,ok,lock=false){
+ const b=$('box')
+ b.innerHTML='<h2>'+title+'</h2>'+body+'<div class="flex"><button id="cancel">取消</button><button id="ok" class="primary">'+action+'</button></div>'
+ $('cancel').onclick=()=>b.close();$('ok').disabled=lock
+ $('ok').onclick=()=>{ok();b.close();render()};b.showModal()
+}
+function toggle(i){
+ const f=flows[i],u=users[f.u]
+ if(!enabled(f)||(!admin()&&f.u!==me())||(!f.paid&&!canPay(f)))return
+ const who=u.name+' → '+users[f.d].pc+' · '+f.name
+ const next=!f.paid
+ popup(next?'确认开启收费加速':'关闭收费加速', '<strong>'+who+'</strong>'+
+ (next?'<p>此服务将通过东京 VPS 中继。示例按转发出站量计费，每 GB ¥0.20，本次上限 5 GB，最多 ¥1.00。费用计入'+u.dept+'部门。实际速度可能不变或降低。</p>':'<p>立即结束此服务的中继连接并停止计量。直连失败时保持断开。</p>')+
+ '<p>现有会话将断开，请保存工作后重新连接。其他服务不受影响。</p>'+
+ (next?'<label><input id="consent" type="checkbox" onchange="$(\'ok\').disabled=!this.checked"> 已了解示例费用和重连影响</label>':''),
+ next?'确认开启':'切回直连',()=>{f.paid=next;f.live=false;log(next?'已开启收费加速':'已关闭收费加速',who)},next)
+}
+function edit(i){
+ if(!admin()||i===0)return
+ const u=users[i], list=flows.filter(f=>f.u===i)
+ popup('编辑权限 · '+u.name,'<p>'+u.dept+' · '+u.pc+' · '+u.ip+'</p>'+
+ '<label><input id="active" type="checkbox" '+(u.active?'checked':'')+'> 启用账号和设备</label>'+
+ '<label><input id="paid" type="checkbox" '+(u.paid?'checked':'')+'> 允许使用收费加速</label><hr style="border:1px solid #edf0f4">允许访问的服务'+
+ list.map(f=>'<label><input id="acl'+f.id+'" type="checkbox" '+(f.allowed?'checked':'')+'> '+users[f.d].pc+' · '+f.name+' '+f.proto+'/'+f.port+'</label>').join('')+
+ (list.length?'':'<p>当前没有分配服务。</p>')+'<p>撤销权限将立即结束相关会话。重新授权后需主动连接。</p>','保存更改',()=>{
+ const change=(obj,key,el,label)=>{const newVal=$(el).checked;if(obj[key]!==newVal){obj[key]=newVal;log(newVal?'已启用':'已撤销',u.name+' · '+label)}}
+ change(u,'active','active','账号和设备');change(u,'paid','paid','收费加速')
+ list.forEach(f=>change(f,'allowed','acl'+f.id,users[f.d].pc+' '+f.proto+'/'+f.port))
+ flows.forEach(f=>{if(!enabled(f)||f.paid&&!users[f.u].paid){f.live=f.paid=false}})
+ })
+}
+function connect(i){
+ const f=flows[i];if(!enabled(f)||(!admin()&&f.u!==me()))return
+ f.live=true;log('模拟重连',f.name+(f.paid?' · 东京中继':' · P2P'));render()
+}
+function render(){
+ const fs=flows.filter(f=>!staff()||(f.u===me()&&enabled(f))),live=fs.filter(f=>f.live),slow=live.find(f=>f.slow&&!f.paid)
+ const tabs=['连接与加速','IP 与端口','用户与权限','操作记录']
+ $('title').textContent=tabs[page]
+ $('intro').textContent=staff()?'仅显示本人获授权的业务连接。':admin()?'管理中国与日本办公设备的访问范围和中继用量。':'审计视图可查看全公司记录，不能更改权限与线路。'
+ $('nav').innerHTML=tabs.slice(0,staff()?2:4).map((t,i)=>btn(t,'page='+i+';render()',i===page?'on':'')).join('')
+ let html=''
+ if(page===0){
+ html='<div class="stats">'+[['当前连接',live.length],['P2P 直连',live.filter(f=>!f.paid).length],['已开收费加速',fs.filter(f=>f.paid).length],['直连偏慢',live.filter(f=>!f.paid&&f.slow).length]].map(([l,n])=>'<div><p>'+l+'</p><b>'+n+' <span>条</span></b></div>').join('')+'</div>'
+ if(slow&&!slow.dismissed)html+='<div class="notice row"><div><b>'+users[slow.u].name+' · '+slow.name+'连续 30 秒低于传输目标</b><p>当前 8 Mbps，目标 40 Mbps。可尝试东京中继，未经确认不会收费。</p></div><div class="flex">'+btn('暂不提醒','flows['+slow.id+'].dismissed=true;render()')+(canPay(slow)?btn('查看收费加速','toggle('+slow.id+')','primary'):tag('无操作权限','off'))+'</div></div>'
+ html+=panel('业务连接',table(['发起用户','目标服务','当前模式','吞吐 / 延迟','会话状态','操作'],fs.map(f=>{
+ const own=admin()||me()===f.u
+ return [users[f.u].name+'<small>'+users[f.u].pc+'</small>',service(f),mode(f),!f.live?'—':f.paid?'待测速':f.speed+'<small>'+f.ping+'</small>',!enabled(f)?'已关闭':!f.live?tag('等待重连','off'):f.slow&&!f.paid?tag('直连偏慢','warn'):tag('已连接'),!own?'只读':!enabled(f)?'无权限':'<div class="flex">'+(!f.live?btn('模拟重连','connect('+f.id+')','primary'):'')+(f.paid?btn('切回直连','toggle('+f.id+')'):canPay(f)?btn('收费加速','toggle('+f.id+')'):'<span>未授权加速</span>')+'</div>']
+ })),tag('默认仅直连','off'))
+ }
+ if(page===1)html=panel('受管端口映射',table(['发起用户 / 虚拟 IP','本机监听地址','目标虚拟 IP 与端口','协议','授权','监听','活跃会话'],fs.map(f=>[users[f.u].name+'<small>'+users[f.u].ip+'</small>','<code>127.0.0.1:'+f.local+'</code>','<code>'+users[f.d].ip+':'+f.port+'</code><small>'+users[f.d].pc+' · '+f.name+'</small>',f.proto,enabled(f)?'允许':'拒绝',enabled(f)?tag('监听中'):tag('已关闭','off'),f.live?mode(f):'无'])), '<input type="search" placeholder="查找用户、IP 或端口" aria-label="查找端口" oninput="document.querySelectorAll(\'tbody tr\').forEach(r=>r.hidden=!r.innerText.toLowerCase().includes(this.value.trim().toLowerCase())&&!r.textContent.toLowerCase().includes(this.value.trim().toLowerCase()))">')
+ if(page===2&&!staff())html=panel('公司成员',table(['用户 / 部门','角色','设备 / 虚拟 IP','允许访问','收费加速','账号','操作'],users.map((u,i)=>[u.name+'<small>'+u.dept+'</small>',u.role,u.pc+'<small>'+u.ip+'</small>',flows.filter(f=>f.u===i&&enabled(f)).map(service).join('')||'无',u.active&&u.paid?tag('允许','paid'):'未授权',u.active?tag('正常'):tag('已停用','off'),!admin()?'只读':i===0?'当前账号':btn('编辑权限','edit('+i+')')])))
+ if(page===3&&!staff())html=panel('本次演示操作',table(['本地时间','操作人','动作','对象'],events))
+ $('view').innerHTML=html
+}
+render()
+</script></html>
