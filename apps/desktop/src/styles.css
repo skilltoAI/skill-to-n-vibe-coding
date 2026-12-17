@@ -63,7 +63,6 @@
   --backdrop: rgb(24 24 27 / 0.32);
   --toast-bg: #18181b;
   --toast-fg: #fafafa;
-  --logo-fg: var(--bg);
   /* 远程画面四周（两套外观都是深色） */
   --stage: #0e0e10;
 
@@ -374,7 +373,7 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 }
 .home-tab .tab-title { -webkit-mask-image: none; mask-image: none; }
 .home-tab .tab-icon { width: auto; height: auto; }
-.home-tab .logo, .about-head .logo { color: var(--primary); }
+.logo { display: block; flex-shrink: 0; }
 .web-label {
   padding-left: 12px;
   margin-left: 4px;

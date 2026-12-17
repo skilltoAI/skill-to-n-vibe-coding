@@ -28,16 +28,6 @@
   margin: 0 7px 23px;
   color: white;
 }
-.nvbrand i {
-  display: grid;
-  place-items: center;
-  background: #5ae1be;
-  color: #0d3040;
-  border-radius: 9px;
-  width: 31px;
-  height: 31px;
-  font: bold italic 25px/1 Georgia;
-}
 .nv button,
 .nv input:not([type="checkbox"]),
 .nv select {
@@ -195,8 +185,9 @@
   .nvbrand {
     font-size: 12px;
   }
-  .nvbrand i {
-    display: none;
+  .nvbrand .logo {
+    width: 22px;
+    height: 22px;
   }
   .nv section {
     padding: 14px;

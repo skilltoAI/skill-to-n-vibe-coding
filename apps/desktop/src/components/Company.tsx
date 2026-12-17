@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Logo } from "./Logo";
 import { invoke } from "@tauri-apps/api/core";
 import { openSession, openTerminal, hostAction } from "../lib/actions";
 import { store, useStore } from "../lib/store";
@@ -411,7 +412,7 @@ export function Company() {
     <div className="nv">
       <aside>
         <div className="nvbrand">
-          <i>n</i>skillto-n-vibe
+          <Logo size={36} />skillto-n-vibe
         </div>
         {menus.map((m, i) => (
           <button
