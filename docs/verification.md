@@ -2,20 +2,20 @@
 
 ## 安装包
 
-客户端基于 Airhand v0.4.7。Windows x64 NSIS 未签名。macOS 13+ 的两个 DMG 使用 ad hoc 配置，无 Developer ID、公证或真机首启验证。macOS [构建记录](https://github.com/skilltoAI/skill-to-n-vibe-coding/actions/runs/50016099014)对应提交 db2ae20。已核对两个下载压缩包的 GitHub 摘要，并检查 DMG 的 UDIF 尾部标记。安装包存放于构建机的 release 目录，未随源码发布。
+客户端基于 Airhand v0.4.7。Windows x64 NSIS 未签名。macOS 13+ 的两个 DMG 使用 ad hoc 配置，无 Developer ID、公证或真机首启验证。macOS [构建记录](https://github.com/skilltoAI/skill-to-n-vibe-coding/actions/runs/50064851607)对应提交 b77dd61。已核对两个下载压缩包的 GitHub 摘要，并检查 DMG 的 UDIF 尾部标记。请从 [GitHub 预发布页](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/tag/v0.4.7-rc.1) 下载安装包和 SHA256SUMS.txt。
 
 | 产物 | SHA-256 |
 | --- | --- |
-| skillto-n-vibe_0.4.7_x64-setup.exe | 8d1b3d1138c5bd04e93a71fa269f96027986c5920cde0353d52be1fd4933d105 |
-| skillto-n-vibe-macos-arm64.dmg | a5fbf11e9834f5301313faea07ddaa325ba1bcb19fecd9fad3f730e1419285fa |
-| skillto-n-vibe-macos-x64.dmg | 0183775fbc97172aa40e950717bdec33d865116cec383dea194587215296f649 |
-| skillto-n-vibe-linux-x64.tar.gz | 2589d2aae3b17b66a88a5e21f2e6db6b8dcc92019b248c26d90e0f9f9a0e7321 |
+| skillto-n-vibe_0.4.7_x64-setup.exe | b2194f56dff57bd0c7ce2148b81db467a599a02ff46ec5a5ecdefb693df6556f |
+| skillto-n-vibe-macos-arm64.dmg | 88b72cd0f59ef0552402901afa5b30b39fd858579830988b0ada3b65fa57215e |
+| skillto-n-vibe-macos-x64.dmg | abfcd42dccb58f8d749b405f3be8deab47b958048bc78f2b28525d2cab04d33f |
+| skillto-n-vibe-linux-x64.tar.gz | 96c7cf59963f7518a6e6849b217e00cda61d2535e347565f25efcc819dfe01ed |
 
 ## 测试结果
 
 | 环境 | 操作 | 结果 |
 | --- | --- | --- |
-| Windows | 根目录运行 `cargo test --workspace --locked` | 301 通过，0 失败。1 个可选性能基准和 2 个文档示例按原配置跳过 |
+| Windows | 根目录运行 `cargo test --offline --workspace` | 304 通过，0 失败。可选性能基准、独立平台联调和文档示例按配置跳过 |
 | Windows | apps/desktop 运行 `npm test` | 190 通过，0 失败 |
 | Windows | apps/admin 运行 `npm run build` | 类型检查与构建通过，产物已嵌入 Linux 服务 |
 | Windows | `go test ./...` | 历史原型测试通过，使用 Go 缓存 |

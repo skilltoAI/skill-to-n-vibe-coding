@@ -1,5 +1,9 @@
 # skillto-n-vibe
 
+[下载 0.4.7 RC1 预发布版](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/tag/v0.4.7-rc.1) · [Windows x64](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/download/v0.4.7-rc.1/skillto-n-vibe_0.4.7_x64-setup.exe) · [Mac Apple Silicon](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/download/v0.4.7-rc.1/skillto-n-vibe-macos-arm64.dmg) · [Mac Intel](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/download/v0.4.7-rc.1/skillto-n-vibe-macos-x64.dmg) · [Linux x64 服务端](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/download/v0.4.7-rc.1/skillto-n-vibe-linux-x64.tar.gz)
+
+首次升级请在两端重新登录。Windows 安装包未签名，macOS 安装包未经 Apple 公证。请核对下方验证记录中的 SHA-256。
+
 基于 Airhand v0.4.7 的 Windows 和 macOS 企业互联试验版，提供远程桌面、远程终端、文件传输及双向 TCP/UDP 端口映射。P2P 与授权中继按业务独立选择。
 
 [构建、部署与联调说明](docs/skillto-n-vibe.md) · [验证记录与校验值](docs/verification.md) · [桌面客户端](apps/desktop) · [管理后台](apps/admin) · [控制及中继服务](services/control) · [网络引擎](crates/network)
