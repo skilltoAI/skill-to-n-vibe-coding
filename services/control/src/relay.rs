@@ -16,10 +16,29 @@ pub async fn serve(ep: Endpoint, db: Shared) {
         let d = db.clone();
         let l = lobby.clone();
         tokio::spawn(async move {
-            let Ok(Ok(h)) = timeout(Duration::from_secs(8), async {
-                let conn = inc.await?;
-                let (tx, mut rx) = conn.accept_bi().await?;
-                let join: Join = serde_json::from_slice(&read(&mut rx, 4096).await?)?;
+            // Do not drop Connecting at 8s: the client permits 20s for the
+            // entire join and QUIC may still be retransmitting the handshake.
+            let conn = match timeout(Duration::from_secs(20), inc).await {
+                Ok(Ok(c)) => c,
+                Ok(Err(e)) => {
+                    eprintln!("QUIC handshake failed: {e}");
+                    return;
+                }
+                Err(_) => {
+                    eprintln!("QUIC handshake timeout");
+                    return;
+                }
+            };
+            let join_result = timeout(Duration::from_secs(8), async {
+                let (mut tx, mut rx) = conn.accept_bi().await?;
+                let frame = read(&mut rx, 4096).await?;
+                if frame == b"snv-probe-v1" {
+                    send(&mut tx, b"snv-pong-v1").await?;
+                    tx.finish()?;
+                    let _ = tx.stopped().await;
+                    return Ok(None);
+                }
+                let join: Join = serde_json::from_slice(&frame)?;
                 let mut db = d.lock().unwrap();
                 let live = db.live.get_mut(&join.id).context("unknown")?;
                 ensure!(!live.started && live.until > now());
@@ -61,9 +80,17 @@ pub async fn serve(ep: Endpoint, db: Shared) {
                 });
                 Ok(None)
             })
-            .await
-            else {
-                return;
+            .await;
+            let h = match join_result {
+                Ok(Ok(h)) => h,
+                Ok(Err(_)) => {
+                    eprintln!("QUIC ticket rejected or stream closed");
+                    return;
+                }
+                Err(_) => {
+                    eprintln!("QUIC ticket timeout");
+                    return;
+                }
             };
             if let Some((id, a, b, mut stop, direct)) = h {
                 let ca = a.conn.clone();

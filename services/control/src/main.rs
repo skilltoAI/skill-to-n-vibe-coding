@@ -341,7 +341,7 @@ impl Db {
             ensure!(self.challenges.len() < 2000);
             let n = nonce();
             self.challenges.insert(n.clone(), now() + 180);
-            return Ok(json!({"challenge":n}));
+            return Ok(json!({"challenge":n,"relay":self.addr,"cert":self.cert}));
         }
         if let Some(op) = op.strip_prefix("admin-") {
             ensure!(

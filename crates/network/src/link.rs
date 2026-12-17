@@ -34,7 +34,12 @@ pub fn endpoint(bind: SocketAddr) -> Result<(Endpoint, String)> {
     let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
     let mut server = quinn::ServerConfig::with_single_cert(vec![der.clone()], key.into())?;
     server.migration(false);
-    server.transport_config(transport());
+    let mut cfg = transport();
+    // Keep the first probe timeout short on lossy international paths.
+    Arc::get_mut(&mut cfg)
+        .unwrap()
+        .initial_rtt(Duration::from_millis(150));
+    server.transport_config(cfg);
     Ok((Endpoint::server(server, bind)?, hex::encode(der)))
 }
 fn transport() -> Arc<quinn::TransportConfig> {
