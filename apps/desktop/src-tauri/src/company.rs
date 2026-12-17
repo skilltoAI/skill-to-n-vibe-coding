@@ -29,6 +29,9 @@ struct Client {
     auth: Option<Auth>,
     snapshot: V,
     failed: u8,
+    reset_at: u64,
+    restored: bool,
+    offline: bool,
     temporary: Option<(String, u64)>,
     generation: u64,
     attempts: HashSet<String>,
@@ -58,6 +61,38 @@ fn saved(k: &str) -> Result<Option<String>> {
 }
 fn store(k: &str, v: &str) -> Result<()> {
     Ok(vault(k)?.set_password(v)?)
+}
+fn erase(k: &str) -> Result<()> {
+    match vault(k)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+const SLOTS: [&str; 4] = ["", "desk", "map", "both"];
+fn slot_key(slot: &str) -> Result<String> {
+    ensure!(SLOTS.contains(&slot), "未知口令类型");
+    Ok(if slot.is_empty() {
+        "pass".into()
+    } else {
+        format!("pass-{slot}")
+    })
+}
+fn peer_key(a: &Auth, target: &str, kind: &str) -> Result<String> {
+    let group = match kind {
+        "forward" | "reverse" => "mapping",
+        "upload" | "files" => "files",
+        "desktop" | "terminal" => kind,
+        _ => bail!("未知业务"),
+    };
+    Ok(format!(
+        "peer-{}",
+        hash(&serde_json::to_string(&(
+            &a.base,
+            field(&a.session, "id")?,
+            target,
+            group
+        ))?)
+    ))
 }
 fn secret(k: &str) -> Result<String> {
     if let Some(v) = saved(k)? {
@@ -121,7 +156,15 @@ fn close_all() {
 async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
     let (generation, pwd) = {
         let mut c = CLIENT.lock().unwrap();
-        ensure!(c.failed < 5, "验证已暂停，请在本机更换口令");
+        ensure!(
+            credential_allows(&t.request.credential, &t.request.kind),
+            "此口令无该业务权限"
+        );
+        if now() >= c.reset_at {
+            c.failed = 0;
+            c.reset_at = now() + 60;
+        }
+        ensure!(c.failed < 5, "验证过于频繁，请稍后重试");
         let password = if t.request.resume {
             saved(&grant(&t, false)?)?.context("映射授权失效")?
         } else if t.request.temporary {
@@ -129,7 +172,7 @@ async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
             ensure!(expires > now());
             pwd
         } else {
-            saved("pass")?.context("尚未设置独立口令")?
+            saved(&slot_key(&t.request.credential)?)?.context("未设置该权限的口令")?
         };
         c.failed += 1;
         (c.generation, password)
@@ -174,12 +217,31 @@ async fn launch(a: Auth, r: Request, pwd: String) -> Result<V> {
     } else {
         pwd
     };
+    let cache = if t.request.temporary || t.request.resume {
+        None
+    } else {
+        Some(peer_key(&a, &t.request.target, &t.request.kind)?)
+    };
     let res = link::bounded(a.relay()?, field(&a.session, "cert")?, &t, true, &pwd, &[]).await;
     match res {
-        Ok(ch) => attach(t, ch, generation).await,
+        Ok(ch) => {
+            let slot = t.request.credential.clone();
+            let mut result = attach(t, ch, generation).await?;
+            if let Some(k) = cache {
+                if store(&k, &serde_json::to_string(&(slot, pwd))?).is_err() {
+                    result["cacheFailed"] = json!(true);
+                }
+            }
+            Ok(result)
+        }
         Err(e) => {
             let _ = a.call("stop", &json!({"id":t.id})).await;
-            Err(e.context("连接失败，请检查目标在线状态、口令、线路与余额"))
+            let route = if t.request.route == "direct" {
+                "P2P 直连"
+            } else {
+                "东京中继"
+            };
+            bail!("{route}失败，请核对对端口令类型和网络。{e:#}")
         }
     }
 }
@@ -271,14 +333,14 @@ async fn attach(t: Ticket, ch: Channel, generation: u64) -> Result<V> {
         let mut c = CLIENT.lock().unwrap();
         c.files.remove(&sid);
         c.active.remove(&sid);
-        if r.is_err() {
-            c.error = "连接已结束，请检查线路、权限与额度".into();
+        if let Err(e) = r {
+            c.error = format!("传输通道已关闭 · {e:#}");
         }
     });
     c.active.insert(id, job.abort_handle());
     Ok(ret)
 }
-async fn poll(app: AppHandle, a: Auth) {
+async fn poll(app: AppHandle, mut a: Auth) {
     let mut last = now();
     loop {
         if CLIENT
@@ -307,6 +369,15 @@ async fn poll(app: AppHandle, a: Auth) {
             let approved = status["approved"] == true;
             {
                 let mut c = CLIENT.lock().unwrap();
+                if c.offline {
+                    c.error.clear();
+                    c.offline = false;
+                }
+                if approved && status["cert"].is_string() && status["relay"].is_string() {
+                    a.session["cert"] = status["cert"].take();
+                    a.session["relay"] = status["relay"].take();
+                    c.auth = Some(a.clone());
+                }
                 c.snapshot = status;
                 c.attempts.retain(|k| tickets.iter().any(|t| &t.id == k));
             }
@@ -354,15 +425,22 @@ async fn poll(app: AppHandle, a: Auth) {
                     }
                 }
             }
-        } else if now().saturating_sub(last) > 30
+        } else if res.as_ref().is_err_and(login::expired)
             || a.session["expires"].as_u64().unwrap_or(0) <= now()
         {
             close_all();
             let mut c = CLIENT.lock().unwrap();
+            let _ = erase("login");
             c.auth = None;
             c.snapshot = V::Null;
-            c.error = "控制服务失联或登录已过期，请重新登录".into();
+            c.error = "登录已过期或已被撤销，请重新登录".into();
             break;
+        } else if now().saturating_sub(last) > 30 && !CLIENT.lock().unwrap().offline {
+            close_all();
+            let mut c = CLIENT.lock().unwrap();
+            c.offline = true;
+            c.snapshot = V::Null;
+            c.error = "控制服务暂时不可达，正在自动重连".into();
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -382,7 +460,23 @@ pub async fn company(
 async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
     match op {
         "status" => {
-            let c = CLIENT.lock().unwrap();
+            let mut c = CLIENT.lock().unwrap();
+            if !c.restored && c.auth.is_none() {
+                if let Some(raw) = saved("login")? {
+                    let session: V = serde_json::from_str(&raw)?;
+                    if session["expires"].as_u64().unwrap_or(0) > now() {
+                        let a = Auth {
+                            base: field(&session, "base")?.into(),
+                            session,
+                        };
+                        c.auth = Some(a.clone());
+                        tokio::spawn(poll(app, a));
+                    } else {
+                        erase("login")?;
+                    }
+                }
+                c.restored = true;
+            }
             let mut s = if c.snapshot.is_object() {
                 c.snapshot.clone()
             } else {
@@ -390,7 +484,14 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
             };
             s["signed"] = json!(c.auth.is_some());
             s["error"] = json!(c.error);
-            s["has_pass"] = json!(saved("pass")?.is_some());
+            s["connecting"] = json!(c.auth.is_some() && c.snapshot.is_null());
+            let mut slots = Vec::new();
+            for slot in SLOTS {
+                if saved(&slot_key(slot)?)?.is_some() {
+                    slots.push(slot)
+                }
+            }
+            s["slots"] = json!(slots);
             s["root"] = json!(root()?);
             s["saved"] = json!(mappings()?);
             s["local"] = json!(c.active.keys().collect::<Vec<_>>());
@@ -413,18 +514,43 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
                 |url| Ok(open::that(url)?),
             )
             .await?;
+            store("login",&json!({"base":base,"token":session["token"],"id":session["id"],"expires":session["expires"]}).to_string())?;
             let a = Auth { base, session };
             CLIENT.lock().unwrap().auth = Some(a.clone());
             tokio::spawn(poll(app, a));
             Ok(json!({}))
         }
-        "pass" => {
-            let p = field(&data, "password")?;
-            ensure!(
-                p.chars().count() >= 12 && p.len() <= 128,
-                "口令须至少 12 位"
-            );
-            store("pass", p)?;
+        "peer" | "forgetPeer" => {
+            let k = peer_key(&auth()?, field(&data, "target")?, field(&data, "kind")?)?;
+            if op == "forgetPeer" {
+                erase(&k)?;
+                return Ok(V::Null);
+            }
+            let Some(raw) = saved(&k)? else {
+                return Ok(V::Null);
+            };
+            let (slot, _): (String, String) = serde_json::from_str(&raw)?;
+            Ok(json!({"slot":slot}))
+        }
+        "pass" | "removePass" => {
+            let slot = data["slot"].as_str().context("口令类型")?;
+            let key = slot_key(slot)?;
+            if op == "removePass" {
+                erase(&key)?;
+            } else {
+                let p = field(&data, "password")?;
+                ensure!(
+                    p.chars().count() >= 12 && p.len() <= 128,
+                    "口令须至少 12 位"
+                );
+                for other in SLOTS {
+                    ensure!(
+                        slot == other || saved(&slot_key(other)?)?.as_deref() != Some(p),
+                        "不同权限请使用不同口令"
+                    );
+                }
+                store(&key, p)?;
+            }
             store("credential-version", &nonce())?;
             close_all();
             Ok(json!({}))
@@ -439,7 +565,23 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
         "start" => {
             let r: Request = serde_json::from_value(data["request"].clone())?;
             ensure!(!r.resume);
-            launch(auth()?, r, field(&data, "password")?.into()).await
+            let a = auth()?;
+            ensure!(
+                credential_allows(&r.credential, &r.kind),
+                "该口令类型无此权限"
+            );
+            let pwd = match field(&data, "password") {
+                Ok(p) => p.into(),
+                Err(_) if !r.temporary => {
+                    let raw =
+                        saved(&peer_key(&a, &r.target, &r.kind)?)?.context("请输入目标口令")?;
+                    let (slot, pwd): (String, String) = serde_json::from_str(&raw)?;
+                    ensure!(slot == r.credential, "请输入该权限的口令");
+                    pwd
+                }
+                _ => bail!("请输入临时口令"),
+            };
+            launch(a, r, pwd).await
         }
         "forget" => {
             remember(&serde_json::from_value(data)?, true)?;
@@ -465,7 +607,15 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
         "logout" => {
             let a = auth()?;
             close_all();
-            *CLIENT.lock().unwrap() = Client::default();
+            erase("login")?;
+            {
+                let mut c = CLIENT.lock().unwrap();
+                *c = Client {
+                    generation: c.generation,
+                    restored: true,
+                    ..Default::default()
+                };
+            }
             a.call("logout", &data).await
         }
         "balance" | "publish" | "unpublish" | "stop" => auth()?.call(op, &data).await,

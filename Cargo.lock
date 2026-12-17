@@ -1865,9 +1865,12 @@ dependencies = [
 name = "skillto-n-vibe-control"
 version = "0.1.0"
 dependencies = [
+ "airhand-link",
+ "airhand-proto",
  "anyhow",
  "axum",
  "hex",
+ "local-broker",
  "network",
  "quinn",
  "rand 0.9.5",

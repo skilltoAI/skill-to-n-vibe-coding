@@ -155,6 +155,36 @@ async fn real_quic() {
     let addr = ep.local_addr().unwrap();
     tokio::spawn(relay::serve(ep, db.clone()));
     for route in ["direct", "relay"] {
+        // Exercise the actual nested desktop QUIC handshake, not only UDP echo.
+        let (broker, fp) = local_broker::start().unwrap();
+        let port = broker.parse::<std::net::SocketAddr>().unwrap().port();
+        let local = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let cfg = airhand_link::net::LinkConfig::new(
+            &local.local_addr().unwrap().to_string(),
+            &fp,
+            "test",
+            "test",
+        )
+        .unwrap();
+        let (a, b) = {
+            let mut d = db.lock().unwrap();
+            let a:Ticket=serde_json::from_value(d.call("a","start",&json!({"target":"100000002","kind":"desktop","credential":"desk","route":route,"confirm":route=="relay"})).unwrap()).unwrap();
+            let b = d.live[&a.id].b.clone();
+            (a, b)
+        };
+        {
+            let (x, y) = tokio::try_join!(
+                link::bounded(addr, &cert, &a, true, "test", b""),
+                link::bounded(addr, &cert, &b, false, "test", b"ok")
+            )
+            .unwrap();
+            tokio::select! {
+                r=timeout(Duration::from_secs(9),airhand_link::net::connect_signal(&cfg,airhand_proto::Role::Controller,None))=>{r.unwrap().unwrap();},
+                e=agent::udp(&x,Some(local),0)=>panic!("controller: {e:?}"),
+                e=agent::udp_guarded(&y,None,port,|p|airhand_link::enterprise::grant(p,false))=>panic!("host: {e:?}")
+            }
+        }
+        db.lock().unwrap().stop(&a.id, "test").unwrap();
         for reverse in [false, true] {
             for udp in [false, true] {
                 let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -447,4 +477,25 @@ async fn wrong_password_and_unpublished() {
     d.call("b", "unpublish", &json!({"id":b.request.service}))
         .unwrap();
     assert!(d.validate(&a.src, &a.request).is_err());
+}
+
+#[test]
+fn restart_and_logout() {
+    let db = setup();
+    let mut d = db.lock().unwrap();
+    d.sql
+        .execute(
+            "INSERT INTO device_logins VALUES(?,?,?,?)",
+            (hash("saved"), "100000001", "a", now() as i64 + 210 * 86400),
+        )
+        .unwrap();
+    let sql = std::mem::replace(&mut d.sql, Connection::open_in_memory().unwrap());
+    let mut reboot = Db::new(sql, String::new(), "new-cert".into(), String::new()).unwrap();
+    assert_eq!(
+        reboot.call("saved", "status", &json!({})).unwrap()["cert"],
+        "new-cert"
+    );
+    reboot.call("saved", "logout", &json!({})).unwrap();
+    let mut reboot = Db::new(reboot.sql, String::new(), String::new(), String::new()).unwrap();
+    assert!(reboot.call("saved", "status", &json!({})).is_err());
 }

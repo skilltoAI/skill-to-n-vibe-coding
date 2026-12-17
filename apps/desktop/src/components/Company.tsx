@@ -37,7 +37,8 @@ type State = {
   id: string;
   signed: boolean;
   approved: boolean;
-  has_pass: boolean;
+  slots: string[];
+  connecting: boolean;
   devices?: Device[];
   services?: Service[];
   sessions?: Session[];
@@ -48,6 +49,34 @@ type State = {
   traffic?: { month: string; device: string; bytes: number }[];
   account?: { device_cap: number; user_cap: number; tail: number }[];
 };
+const scopes: Record<string, string> = {
+  "": "完整权限（含文件与终端）",
+  desk: "仅远程桌面",
+  map: "仅端口映射",
+  both: "桌面与端口映射",
+};
+function ready(server: string) {
+  return new Promise<void>((resolve, reject) => {
+    const check = () => {
+      const r = store.get().servers.find((x) => x.server === server);
+      if (r?.status.state === "connected") {
+        clearTimeout(timer);
+        off();
+        resolve();
+      }
+    };
+    const off = store.subscribe(check);
+    const timer = setTimeout(() => {
+      off();
+      reject(
+        new Error(
+          "口令已通过，但对端桌面通道握手超时，请检查对端桌面服务和网络。",
+        ),
+      );
+    }, 16000);
+    check();
+  });
+}
 const menus = [
   "远程设备",
   "端口映射",
@@ -77,7 +106,9 @@ export function Company() {
     [page, tab] = useState(0),
     [msg, tip] = useState(""),
     [busy, wait] = useState(false);
-  const [base, baseSet] = useState(localStorage.getItem("snv.base") ?? ""),
+  const [base, baseSet] = useState(
+      localStorage.getItem("snv.base") || "https://nvibe.skillto.ai",
+    ),
     [points, balance] = useState<number>();
   const [target, choose] = useState(""),
     [kind, mode] = useState("desktop"),
@@ -142,6 +173,31 @@ export function Company() {
         : p.owner === s?.id && p.grantee === target,
     ) ?? [];
   const mapping = kind === "forward" || kind === "reverse";
+  const [slot, chooseSlot] = useState(""),
+    [own, chooseOwn] = useState("desk"),
+    [cached, setCached] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    password("");
+    setCached(null);
+    chooseSlot("");
+    confirm(false);
+    if (target && s?.approved && !temp)
+      void call<{ slot: string } | null>("peer", { target, kind })
+        .then((v) => {
+          if (live && v) {
+            chooseSlot(v.slot);
+            setCached(v.slot);
+          }
+        })
+        .catch((e) => {
+          if (live) tip(String(e));
+        });
+    return () => {
+      live = false;
+    };
+  }, [target, kind, temp, s?.id, s?.approved]);
+  const reuse = !temp && cached === slot;
   const relay = route === "relay";
   const active = s?.sessions?.filter((x) => !x.ended) ?? [];
   const month = new Date(Date.now() + 8 * 36e5).toISOString().slice(0, 7);
@@ -166,6 +222,7 @@ export function Company() {
     const res = await call<{
       id: string;
       server: string;
+      cacheFailed?: boolean;
       code: string;
       pairing: string;
     }>("start", {
@@ -176,6 +233,7 @@ export function Company() {
         route,
         confirm: relay,
         temporary: temp,
+        credential: temp ? "" : slot,
         entry: mapping ? port : 0,
         service: mapping ? pub : null,
         remember: mapping && !temp && remember,
@@ -183,34 +241,44 @@ export function Company() {
       },
     });
     password("");
+    if (!temp && !res.cacheFailed) setCached(slot);
+    if (res.cacheFailed) tip("已连接，但系统钥匙串无法保存口令");
     if (kind === "desktop" || kind === "terminal") {
       sessionStorage.setItem("snv.route." + res.server, route);
-      const app = await api.appInfo();
-      const cfg = await api.serverSettings!.get();
-      store.configureServers(app, cfg, res.server);
-      store.setRoute("relayOnly");
-      const opt = { server: res.server, pairing: res.pairing };
-      if (kind === "terminal") await openTerminal(res.code, opt);
-      else await openSession(res.code, presetSettings("smooth", "h264"), opt);
-      const err = store.get().draft.error;
-      if (!err) {
-        const unlisten = store.subscribe(() => {
-          if (
-            !store
-              .get()
-              .sessions.some(
-                (item) => item.server === res.server && item.state !== "closed",
-              )
-          ) {
-            unlisten();
-            sessionStorage.removeItem("snv.route." + res.server);
-            void call("stop", { id: res.id }).catch(() => {});
+      const cleanup = () => {
+        sessionStorage.removeItem("snv.route." + res.server);
+        const st = store.get();
+        if (st.selectedServer === res.server)
+          store.selectServer(st.servers[0].server);
+        void call("stop", { id: res.id }).catch(() => {});
+      };
+      try {
+        const app = await api.appInfo();
+        const cfg = await api.serverSettings!.get();
+        store.configureServers(app, cfg, res.server);
+        store.setRoute("relayOnly");
+        await ready(res.server);
+        const opt = { server: res.server, pairing: res.pairing };
+        if (kind === "terminal") await openTerminal(res.code, opt);
+        else await openSession(res.code, presetSettings("smooth", "h264"), opt);
+        const active = () =>
+          store
+            .get()
+            .sessions.some(
+              (x) => x.server === res.server && x.state !== "closed",
+            );
+        if (!active())
+          throw new Error("桌面或终端未启动，请检查目标电脑授权与系统权限");
+        const off = store.subscribe(() => {
+          if (!active()) {
+            off();
+            cleanup();
           }
         });
-      }
-      if (err) {
-        await call("stop", { id: res.id });
-        tip("无法打开会话，请检查对端权限与终端开关");
+        store.selectServer(cfg.server);
+      } catch (e) {
+        cleanup();
+        throw e;
       }
     } else if (!mapping) {
       await browse(res.id, ".");
@@ -265,13 +333,58 @@ export function Company() {
         </div>
       )}
       <div className="nvrow">
+        {!temp && (
+          <select
+            aria-label="对端口令权限"
+            value={slot}
+            onChange={(e) => {
+              chooseSlot(e.target.value);
+              password("");
+              confirm(false);
+            }}
+          >
+            {Object.entries(scopes)
+              .filter(
+                ([k]) =>
+                  !k ||
+                  (mapping
+                    ? k === "map" || k === "both"
+                    : kind === "desktop" && (k === "desk" || k === "both")),
+              )
+              .map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+          </select>
+        )}
         <input
-          placeholder="目标电脑访问口令"
+          placeholder={
+            reuse
+              ? "已保存 · 留空自动使用，输入可更新"
+              : temp
+                ? "输入一次性口令"
+                : "输入对端口令，验证成功后保存在本机"
+          }
           type="password"
           autoComplete="off"
           value={pwd}
           onChange={(e) => password(e.target.value)}
         />
+        {reuse && (
+          <button
+            disabled={busy}
+            onClick={() =>
+              void act(async () => {
+                await call("forgetPeer", { target, kind });
+                setCached(null);
+                password("");
+              })
+            }
+          >
+            忘记口令
+          </button>
+        )}
         <label>
           <input
             type="checkbox"
@@ -323,7 +436,7 @@ export function Company() {
           disabled={
             busy ||
             !peer ||
-            !pwd ||
+            (!pwd && !reuse) ||
             (mapping &&
               (!pub || port < 1 || port > 65535 || !Number.isInteger(port))) ||
             (relay && remember && (!Number.isInteger(cap) || cap < 1))
@@ -412,7 +525,8 @@ export function Company() {
     <div className="nv">
       <aside>
         <div className="nvbrand">
-          <Logo size={36} />skillto-n-vibe
+          <Logo size={36} />
+          skillto-n-vibe
         </div>
         {menus.map((m, i) => (
           <button
@@ -453,7 +567,13 @@ export function Company() {
         <header>
           <h2>{menus[page]}</h2>
           <span>
-            {s?.approved ? "● 已审批" : s?.signed ? "等待审批" : "尚未登录"}
+            {s?.approved
+              ? "● 已审批"
+              : s?.connecting
+                ? "正在连接"
+                : s?.signed
+                  ? "等待审批"
+                  : "尚未登录"}
           </span>
         </header>
         {(msg || s?.error) && (
@@ -464,12 +584,16 @@ export function Company() {
         {!s?.signed && page !== 5 ? (
           <section>
             <h3>连接企业控制服务</h3>
-            <p>请使用公司提供的 HTTPS 地址，登录后由管理员审批账号和本机。</p>
+            <p>首次登录需管理员审批。此设备可保持登录 210 天。</p>
             <div className="nvrow">
               <input
                 value={base}
                 placeholder="https://企业控制服务地址"
-                onChange={(e) => baseSet(e.target.value)}
+                onChange={(e) => {
+                  baseSet(e.target.value);
+                  if (e.target.value.startsWith("https://"))
+                    localStorage.setItem("snv.base", e.target.value);
+                }}
               />
               <button
                 disabled={busy || !base.startsWith("https://")}
@@ -490,10 +614,40 @@ export function Company() {
             <section>
               <h3>独立访问口令</h3>
               <p>
-                {s?.has_pass
-                  ? "已设置。更换后断开现有连接并撤销映射凭据。"
-                  : "尚未设置。新口令至少 12 位。"}
+                每种权限可设置一个独立口令，至少 12
+                位。连接时选择对应权限。更换或删除会断开连接并撤销映射凭据。
               </p>
+              <div className="nvrow">
+                <select
+                  aria-label="本机口令权限"
+                  value={own}
+                  onChange={(e) => {
+                    chooseOwn(e.target.value);
+                    pass("");
+                  }}
+                >
+                  {Object.entries(scopes).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v} · {s?.slots.includes(k) ? "已设置" : "未设置"}
+                    </option>
+                  ))}
+                </select>
+                {s?.slots.includes(own) && (
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      void act(async () => {
+                        await call("removePass", { slot: own });
+                        pass("");
+                        show("");
+                        tip("已撤销该口令");
+                      })
+                    }
+                  >
+                    删除口令
+                  </button>
+                )}
+              </div>
               <div className="nvrow">
                 <input
                   type="password"
@@ -504,7 +658,7 @@ export function Company() {
                 <button
                   onClick={() =>
                     void act(async () => {
-                      await call("pass", { password: newPass });
+                      await call("pass", { password: newPass, slot: own });
                       pass("");
                       show("");
                       tip("已更新");
@@ -549,6 +703,8 @@ export function Company() {
               </button>
             </section>
           </>
+        ) : s?.connecting ? (
+          <section>正在恢复登录与设备状态…</section>
         ) : !s?.approved ? (
           <section>设备 {fmt(s?.id ?? "")} 正在等待管理员审批。</section>
         ) : page <= 2 ? (

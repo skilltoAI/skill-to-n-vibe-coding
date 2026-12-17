@@ -88,6 +88,7 @@ fn pair(h: &Half, other: &Half, direct: bool) -> Result<Vec<u8>> {
             local: empty,
             cert: String::new(),
             direct: false,
+            bidirectional: false,
         })?);
     }
     let mut addr = h.conn.remote_address();
@@ -101,6 +102,7 @@ fn pair(h: &Half, other: &Half, direct: bool) -> Result<Vec<u8>> {
         local: h.join.local,
         cert: h.join.cert.clone(),
         direct,
+        bidirectional: h.join.bidirectional && other.join.bidirectional,
     })?)
 }
 async fn session(db: &Shared, id: &str, mut a: Half, mut b: Half, direct: bool) -> Result<()> {

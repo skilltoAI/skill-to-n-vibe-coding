@@ -34,6 +34,8 @@ pub struct Request {
     pub target: String,
     pub kind: String,
     pub route: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub credential: String,
     #[serde(default)]
     pub service: Option<String>,
     #[serde(default)]
@@ -51,6 +53,11 @@ pub struct Request {
 }
 impl Request {
     pub fn check(&self, a: u32, b: u32) -> Result<()> {
+        ensure!(
+            self.credential.is_empty()
+                || (!self.temporary && credential_allows(&self.credential, &self.kind)),
+            "credential scope denied"
+        );
         let (src, dst) = match self.kind.as_str() {
             "desktop" => (CONTROL, HOST),
             "terminal" => (TERMINAL, TERMINAL),
@@ -136,3 +143,32 @@ pub mod link;
 pub mod transfer;
 
 pub mod login;
+
+// Only public slot identifiers travel in tickets. Each slot has its own PAKE secret.
+pub fn credential_allows(slot: &str, kind: &str) -> bool {
+    let mapping = matches!(kind, "forward" | "reverse");
+    match slot {
+        "" => true,
+        "desk" => kind == "desktop",
+        "map" => mapping,
+        "both" => mapping || kind == "desktop",
+        _ => false,
+    }
+}
+#[test]
+fn scoped_credentials() {
+    for kind in [
+        "desktop", "forward", "reverse", "files", "upload", "terminal",
+    ] {
+        assert_eq!(credential_allows("desk", kind), kind == "desktop");
+        assert_eq!(
+            credential_allows("map", kind),
+            matches!(kind, "forward" | "reverse")
+        );
+        assert_eq!(
+            credential_allows("both", kind),
+            matches!(kind, "desktop" | "forward" | "reverse")
+        );
+        assert!(!credential_allows("unknown", kind));
+    }
+}

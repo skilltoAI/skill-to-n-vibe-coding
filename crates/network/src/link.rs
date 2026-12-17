@@ -58,6 +58,8 @@ pub struct Join {
     pub token: String,
     pub cert: String,
     pub local: SocketAddr,
+    #[serde(default)]
+    pub bidirectional: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Pair {
@@ -65,6 +67,8 @@ pub struct Pair {
     pub local: SocketAddr,
     pub cert: String,
     pub direct: bool,
+    #[serde(default)]
+    pub bidirectional: bool,
 }
 
 pub struct Channel {
@@ -139,7 +143,9 @@ pub async fn connect(
     let probe = std::net::UdpSocket::bind(bind)?;
     probe.connect(addr)?;
     let local = SocketAddr::new(probe.local_addr()?.ip(), ep.local_addr()?.port());
-    let rendezvous = dial(&ep, addr, cert).await?;
+    let rendezvous = dial(&ep, addr, cert)
+        .await
+        .context("无法连接东京 UDP 协调节点")?;
     let (mut tx, mut rx) = rendezvous.open_bi().await?;
     send(
         &mut tx,
@@ -148,45 +154,60 @@ pub async fn connect(
             token: t.token.clone(),
             cert: der,
             local,
+            bidirectional: true,
         })?,
     )
     .await?;
     let p: Pair = serde_json::from_slice(&read(&mut rx, 4096).await?)?;
     ensure!(p.direct == (t.request.route == "direct"), "route mismatch");
-    let conn = if p.direct {
-        let target = if p.remote.ip() == rendezvous.local_ip().unwrap_or(local.ip())
-            || p.remote.ip() == local.ip()
-        {
-            p.local
-        } else {
-            p.remote
-        };
-        // Both peers open the NAT mapping on the same UDP socket. Only the nominated initiator uses the outgoing connection.
-        let punch = dial(&ep, target, &p.cert);
-        tokio::pin!(punch);
-        if out {
-            punch.await.context("P2P failed")?
-        } else {
-            let accept = async {
-                loop {
-                    let incoming = ep.accept().await.context("endpoint stopped")?;
-                    if incoming.remote_address().ip() == target.ip() {
-                        break Ok::<_, anyhow::Error>(incoming.await?);
-                    } else {
-                        incoming.ignore()
-                    }
+    let (conn, (mut s, mut r)) = if p.direct {
+        // Either NAT may permit only one direction. Only the requesting device
+        // opens a stream, so both ends agree on exactly one winning connection.
+        let target = p.remote;
+        let inbound = async {
+            loop {
+                let incoming = ep.accept().await.context("endpoint stopped")?;
+                if incoming.remote_address().ip() != target.ip() {
+                    incoming.ignore();
+                    continue;
                 }
+                let c = incoming.await?;
+                let stream = if out {
+                    // Prefer the pinned outgoing connection if both paths work.
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    c.open_bi().await?
+                } else {
+                    c.accept_bi().await?
+                };
+                return Ok::<_, anyhow::Error>((c, stream));
+            }
+        };
+        let outbound = async {
+            let c = dial(&ep, target, &p.cert).await?;
+            let stream = if out {
+                c.open_bi().await?
+            } else {
+                c.accept_bi().await?
             };
-            tokio::pin!(accept);
-            tokio::select! {a=&mut accept=>a?,_=&mut punch=>accept.await?}
+            Ok::<_, anyhow::Error>((c, stream))
+        };
+        tokio::pin!(inbound, outbound);
+        tokio::select! {
+            r=&mut inbound, if !out || p.bidirectional=>match r{
+                Ok(v)=>v,Err(_) => outbound.await.context("P2P outgoing")?
+            },
+            r=&mut outbound=>match r{
+                Ok(v)=>v,Err(e) if out && !p.bidirectional=>return Err(e.context("P2P failed")),
+                Err(_)=>inbound.await.context("P2P incoming")?
+            }
         }
     } else {
-        rendezvous.clone()
-    };
-    let (mut s, mut r) = if out {
-        conn.open_bi().await?
-    } else {
-        conn.accept_bi().await?
+        let stream = if out {
+            rendezvous.open_bi().await?
+        } else {
+            rendezvous.accept_bi().await?
+        };
+        (rendezvous.clone(), stream)
     };
     let binding = t.binding()?;
     let a = Identity::new(binding.as_bytes());
@@ -246,9 +267,9 @@ pub async fn bounded(
     info: &[u8],
 ) -> Result<Channel> {
     timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         connect(addr, cert, t, out, password, info),
     )
     .await
-    .context("10s connection timeout")?
+    .context("20 秒内未完成设备握手")?
 }

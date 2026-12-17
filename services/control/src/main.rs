@@ -85,13 +85,20 @@ fn rows(c: &Connection, q: &str, args: impl rusqlite::Params) -> Result<V> {
 impl Db {
     fn new(sql: Connection, admin: String, cert: String, addr: String) -> Result<Self> {
         let version: i64 = sql.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!((0..=2).contains(&version), "unsupported database version");
+        ensure!((0..=3).contains(&version), "unsupported database version");
         if version == 0 {
             sql.execute_batch(include_str!("../../../migrations/001.sql"))?;
         }
         if version < 2 {
             sql.execute_batch(include_str!("../../../migrations/002.sql"))?;
         }
+        if version < 3 {
+            sql.execute_batch(include_str!("../../../migrations/003.sql"))?;
+        }
+        sql.execute("DELETE FROM device_logins WHERE expires<=unixepoch()", [])?;
+        let auth = sql.prepare("SELECT digest,device,l.sub,expires FROM device_logins l JOIN devices d ON d.id=l.device AND d.sub=l.sub JOIN users u ON u.sub=l.sub WHERE NOT EXISTS(SELECT 1 FROM login_denials WHERE (scope='user' AND subject=l.sub) OR (scope='device' AND subject=l.device))")?
+            .query_map([], |r| Ok((r.get(0)?, Login {device:r.get(1)?,sub:r.get(2)?,expires:r.get::<_,i64>(3)? as u64})))?
+            .collect::<rusqlite::Result<HashMap<_,_>>>()?;
         sql.execute(
             "UPDATE sessions SET ended=unixepoch(),reason='restart' WHERE ended IS NULL",
             [],
@@ -113,7 +120,7 @@ impl Db {
             admin,
             cert,
             addr,
-            auth: HashMap::new(),
+            auth,
             challenges: HashMap::new(),
             live: HashMap::new(),
         })
@@ -214,7 +221,13 @@ impl Db {
         audit(&tx, sub, "login", &id)?;
         tx.commit()?;
         let token = nonce();
-        let expires = now() + 3600;
+        let expires = now() + 210 * 86400;
+        self.sql
+            .execute("DELETE FROM device_logins WHERE expires<=unixepoch()", [])?;
+        self.sql.execute(
+            "INSERT INTO device_logins VALUES(?,?,?,?)",
+            (hash(&token), &id, sub, expires as i64),
+        )?;
         self.auth.insert(
             hash(&token),
             Login {
@@ -267,6 +280,14 @@ impl Db {
                 ensure!(n == 1);
                 let deny_login = !enabled || p & LOGIN as u64 == 0;
                 if deny_login {
+                    tx.execute(
+                        if scope == "user" {
+                            "DELETE FROM device_logins WHERE sub=?"
+                        } else {
+                            "DELETE FROM device_logins WHERE device=?"
+                        },
+                        [id],
+                    )?;
                     tx.execute(
                         "INSERT OR IGNORE INTO login_denials(scope,subject) VALUES(?,?)",
                         (scope, id),
@@ -338,12 +359,14 @@ impl Db {
         let id = &user.device;
         let c = &self.sql;
         if op == "logout" {
+            c.execute("DELETE FROM device_logins WHERE device=?", [id])?;
             self.auth.retain(|_, v| &v.device != id);
             audit(c, &user.sub, "logout", id)?;
             self.sweep()?;
             return Ok(json!({}));
         }
         if op == "status" {
+            ensure!(c.query_row("SELECT EXISTS(SELECT 1 FROM devices d JOIN users u USING(sub) WHERE d.id=? AND u.sub=?)",(id,&user.sub), |r| r.get::<_,bool>(0))?, "expired");
             let p = self.policy(id).map(|t| t.1).unwrap_or(0);
             if p & LOGIN == 0 {
                 return Ok(json!({"approved":false,"id":id}));
@@ -362,7 +385,7 @@ impl Db {
                 .map(|l| l.a.id.clone())
                 .collect();
             return Ok(
-                json!({"approved":true,"id":id,"policy":p,"tickets":tickets,"active":active,
+                json!({"approved":true,"cert":self.cert,"relay":self.addr,"id":id,"policy":p,"tickets":tickets,"active":active,
  "devices":rows(c,"SELECT id,d.name,last_seen FROM devices d JOIN users u USING(sub) WHERE approved AND enabled AND (d.policy & u.policy & 1) != 0",[])?,
  "services":rows(c,"SELECT * FROM services WHERE active AND (owner=? OR grantee=?)",(id,id))?,
  "traffic":rows(c,"SELECT * FROM traffic WHERE sub=? ORDER BY month DESC LIMIT 200",[&user.sub])?,
@@ -486,11 +509,7 @@ fn api(db: Shared, op: String, token: String, v: V) -> Result<V> {
         let sub = field(&u, "sub")?;
         ensure!(id["sub"] == sub && claims["sub"] == sub);
         let mut d = db.lock().unwrap();
-        let mut res = d.register(sub, u["username"].as_str().unwrap_or(sub), &v)?;
-        let auth = d.auth.get_mut(&hash(field(&res, "token")?)).unwrap();
-        auth.expires = auth.expires.min(num(&claims, "exp")?);
-        res["expires"] = json!(auth.expires);
-        return Ok(res);
+        return d.register(sub, u["username"].as_str().unwrap_or(sub), &v);
     }
     if op == "balance" {
         let user = {
@@ -518,6 +537,9 @@ async fn handler(
     let res = tokio::task::spawn_blocking(move || api(db, op, token, v)).await;
     match res {
         Ok(Ok(data)) => Ok(Json(data)),
+        Ok(Err(e)) if e.to_string() == "expired" => {
+            Err((StatusCode::UNAUTHORIZED, Json(json!({"error":"expired"}))))
+        }
         _ => Err((
             StatusCode::FORBIDDEN,
             Json(json!({"error":"denied_or_invalid_request"})),

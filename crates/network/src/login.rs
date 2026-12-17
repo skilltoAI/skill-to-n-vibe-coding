@@ -100,6 +100,9 @@ pub async fn post(base: &str, op: &str, token: &str, data: &V) -> Result<V> {
         .bearer_auth(token)
         .json(data);
     let r = send(request, "连接企业控制服务", op == "challenge").await?;
+    if r.status().as_u16() == 401 {
+        r.error_for_status_ref()?;
+    }
     ensure!(
         r.status().is_success(),
         "请求被拒绝或授权过期 ({})",
@@ -181,4 +184,10 @@ pub async fn signin(
     verify_token(id, issuer, &jwks, Some(n))?;
     let sk = SigningKey::from_bytes(&key);
     post(base,"login",strval(&tok,"access_token")?,&json!({"id_token":id,"name":name,"challenge":n,"signature":hex::encode(sk.sign(n.as_bytes()).to_bytes()),"key":hex::encode(sk.verifying_key().as_bytes())})).await
+}
+
+pub fn expired(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<reqwest::Error>()
+        .and_then(|e| e.status())
+        .is_some_and(|s| s.as_u16() == 401)
 }
