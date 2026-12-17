@@ -230,9 +230,19 @@ pub async fn connect(
     let keys = Arc::new(Keys::new(&shared, out));
     let peer = if out {
         send(&mut s, &keys.seal(0, 0, vec![])?).await?;
-        keys.open(0, 0, read(&mut r, 4096).await?)?
+        keys.open(
+            0,
+            0,
+            read(&mut r, 4096)
+                .await
+                .context("等待对端验证和中继授权时连接中断")?,
+        )?
     } else {
-        if !keys.open(0, 0, read(&mut r, 64).await?)?.is_empty() {
+        if !keys
+            .open(0, 0, read(&mut r, 64).await?)
+            .context("口令验证未通过，请确认双方口令及权限类型一致")?
+            .is_empty()
+        {
             bail!("unexpected confirmation")
         }
         send(&mut s, &keys.seal(0, 0, info.to_vec())?).await?;

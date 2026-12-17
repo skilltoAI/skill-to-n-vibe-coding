@@ -42,7 +42,7 @@ fn tickets(
 ) -> (Ticket, Ticket) {
     let mut d = db.lock().unwrap();
     let service=d.call(if reverse{"a"}else{"b"},"publish",&json!({"name":"echo","protocol":proto,"port":port,"grantee":if reverse{"100000002"}else{"100000001"}})).unwrap();
-    let a:Ticket=serde_json::from_value(d.call("a","start",&json!({"target":"100000002","kind":if reverse{"reverse"}else{"forward"},"route":route,"confirm":route=="relay","service":service["id"],"entry":entry})).unwrap()).unwrap();
+    let a:Ticket=serde_json::from_value(d.call("a","start",&json!({"target":"100000002","kind":if reverse{"reverse"}else{"forward"},"route":route,"confirm":route=="relay","service":service["id"],"entry":entry,"remember":reverse,"limit":if reverse && route=="relay" {100_000_000_000_000u64}else{0}})).unwrap()).unwrap();
     let b = d.live[&a.id].b.clone();
     (a, b)
 }

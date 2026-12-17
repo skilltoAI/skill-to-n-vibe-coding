@@ -173,6 +173,8 @@ export function Company() {
         : p.owner === s?.id && p.grantee === target,
     ) ?? [];
   const mapping = kind === "forward" || kind === "reverse";
+  const [desktopSlot, setDesktopSlot] = useState<string | null>(null);
+  const [useDesktop, setUseDesktop] = useState(false);
   const [slot, chooseSlot] = useState(""),
     [own, chooseOwn] = useState("desk"),
     [cached, setCached] = useState<string | null>(null);
@@ -180,6 +182,16 @@ export function Company() {
     let live = true;
     password("");
     setCached(null);
+    setDesktopSlot(null);
+    setUseDesktop(false);
+    if (mapping && target && s?.approved && !temp)
+      void call<{ slot: string } | null>("mappingDesktop", { target, kind })
+        .then((v) => {
+          if (live && v) setDesktopSlot(v.slot);
+        })
+        .catch((e) => {
+          if (live) tip(String(e));
+        });
     chooseSlot("");
     confirm(false);
     if (target && s?.approved && !temp)
@@ -197,7 +209,7 @@ export function Company() {
       live = false;
     };
   }, [target, kind, temp, s?.id, s?.approved]);
-  const reuse = !temp && cached === slot;
+  const reuse = !temp && (useDesktop ? desktopSlot === slot : cached === slot);
   const relay = route === "relay";
   const active = s?.sessions?.filter((x) => !x.ended) ?? [];
   const month = new Date(Date.now() + 8 * 36e5).toISOString().slice(0, 7);
@@ -226,7 +238,8 @@ export function Company() {
       code: string;
       pairing: string;
     }>("start", {
-      password: pwd,
+      password: useDesktop ? "" : pwd,
+      useDesktop,
       request: {
         target,
         kind,
@@ -242,6 +255,7 @@ export function Company() {
     });
     password("");
     if (!temp && !res.cacheFailed) setCached(slot);
+    setUseDesktop(false);
     if (res.cacheFailed) tip("已连接，但系统钥匙串无法保存口令");
     if (kind === "desktop" || kind === "terminal") {
       sessionStorage.setItem("snv.route." + res.server, route);
@@ -295,6 +309,12 @@ export function Company() {
   const connect = (
     <section>
       <h3>{mapping ? "创建映射" : "建立连接"}</h3>
+      {kind === "reverse" && peer && (
+        <p>
+          使用 {peer.name} 的访问口令。连接成功后，在 {peer.name} 上访问
+          127.0.0.1:{port}，即可连接本机发布的服务。
+        </p>
+      )}
       <div className="nvrow">
         {Object.entries(kinds)
           .filter(([k]) =>
@@ -336,6 +356,7 @@ export function Company() {
         {!temp && (
           <select
             aria-label="对端口令权限"
+            disabled={useDesktop}
             value={slot}
             onChange={(e) => {
               chooseSlot(e.target.value);
@@ -358,20 +379,39 @@ export function Company() {
               ))}
           </select>
         )}
+        {mapping && !temp && desktopSlot !== null && (
+          <label>
+            <input
+              type="checkbox"
+              checked={useDesktop}
+              disabled={busy}
+              onChange={(e) => {
+                setUseDesktop(e.target.checked);
+                chooseSlot(e.target.checked ? desktopSlot : (cached ?? ""));
+                password("");
+                confirm(false);
+              }}
+            />
+            使用此设备已验证的桌面口令
+          </label>
+        )}
         <input
+          disabled={useDesktop}
           placeholder={
-            reuse
-              ? "已保存 · 留空自动使用，输入可更新"
-              : temp
-                ? "输入一次性口令"
-                : "输入对端口令，验证成功后保存在本机"
+            useDesktop
+              ? "使用已保存的桌面口令"
+              : reuse
+                ? "已保存 · 留空自动使用，输入可更新"
+                : temp
+                  ? "输入一次性口令"
+                  : "输入对端口令，验证成功后保存在本机"
           }
           type="password"
           autoComplete="off"
           value={pwd}
           onChange={(e) => password(e.target.value)}
         />
-        {reuse && (
+        {reuse && !useDesktop && (
           <button
             disabled={busy}
             onClick={() =>

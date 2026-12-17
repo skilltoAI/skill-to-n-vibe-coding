@@ -94,6 +94,15 @@ fn peer_key(a: &Auth, target: &str, kind: &str) -> Result<String> {
         ))?)
     ))
 }
+// The saved desktop entry can be explicitly reused for a mapping only if
+// its slot permits both operations. Never send credentials back to the webview.
+fn mapping_desktop_key(a: &Auth, target: &str, kind: &str) -> Result<String> {
+    ensure!(
+        matches!(kind, "forward" | "reverse"),
+        "仅映射可复用桌面口令"
+    );
+    peer_key(a, target, "desktop")
+}
 fn secret(k: &str) -> Result<String> {
     if let Some(v) = saved(k)? {
         return Ok(v);
@@ -226,7 +235,14 @@ async fn launch(a: Auth, r: Request, pwd: String) -> Result<V> {
     match res {
         Ok(ch) => {
             let slot = t.request.credential.clone();
-            let mut result = attach(t, ch, generation).await?;
+            let id = t.id.clone();
+            let mut result = match attach(t, ch, generation).await {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = a.call("stop", &json!({"id":id})).await;
+                    return Err(e);
+                }
+            };
             if let Some(k) = cache {
                 if store(&k, &serde_json::to_string(&(slot, pwd))?).is_err() {
                     result["cacheFailed"] = json!(true);
@@ -241,7 +257,14 @@ async fn launch(a: Auth, r: Request, pwd: String) -> Result<V> {
             } else {
                 "东京中继"
             };
-            bail!("{route}失败，请核对对端口令类型和网络。{e:#}")
+            if t.request.kind == "reverse" && format!("{e:#}").contains("session end") {
+                bail!(
+                    "{route}反向映射未建立。请确认使用目标设备 {} 的口令和对应权限，并在目标设备查看本机安全提示、检查入口 127.0.0.1:{} 是否被占用。",
+                    t.request.target,
+                    t.request.entry
+                )
+            }
+            bail!("{route}失败。{e:#}")
         }
     }
 }
@@ -282,9 +305,17 @@ async fn attach(t: Ticket, ch: Channel, generation: u64) -> Result<V> {
         datagram = udp;
         if entry {
             if udp {
-                socket = Some(UdpSocket::bind(("127.0.0.1", p)).await?)
+                socket = Some(
+                    UdpSocket::bind(("127.0.0.1", p))
+                        .await
+                        .with_context(|| format!("本机 UDP 入口 {p} 无法监听，请检查端口占用"))?,
+                )
             } else {
-                listener = Some(TcpListener::bind(("127.0.0.1", p)).await?)
+                listener = Some(
+                    TcpListener::bind(("127.0.0.1", p))
+                        .await
+                        .with_context(|| format!("本机 TCP 入口 {p} 无法监听，请检查端口占用"))?,
+                )
             }
         }
     }
@@ -520,6 +551,18 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
             tokio::spawn(poll(app, a));
             Ok(json!({}))
         }
+        "mappingDesktop" => {
+            let key =
+                mapping_desktop_key(&auth()?, field(&data, "target")?, field(&data, "kind")?)?;
+            let Some(raw) = saved(&key)? else {
+                return Ok(V::Null);
+            };
+            let (slot, _): (String, String) = serde_json::from_str(&raw)?;
+            if !matches!(slot.as_str(), "" | "both") {
+                return Ok(V::Null);
+            }
+            Ok(json!({"slot":slot}))
+        }
         "peer" | "forgetPeer" => {
             let k = peer_key(&auth()?, field(&data, "target")?, field(&data, "kind")?)?;
             if op == "forgetPeer" {
@@ -573,8 +616,16 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
             let pwd = match field(&data, "password") {
                 Ok(p) => p.into(),
                 Err(_) if !r.temporary => {
-                    let raw =
-                        saved(&peer_key(&a, &r.target, &r.kind)?)?.context("请输入目标口令")?;
+                    let key = if data["useDesktop"] == true {
+                        ensure!(
+                            matches!(r.credential.as_str(), "" | "both"),
+                            "桌面口令不允许映射"
+                        );
+                        mapping_desktop_key(&a, &r.target, &r.kind)?
+                    } else {
+                        peer_key(&a, &r.target, &r.kind)?
+                    };
+                    let raw = saved(&key)?.context("请输入目标口令")?;
                     let (slot, pwd): (String, String) = serde_json::from_str(&raw)?;
                     ensure!(slot == r.credential, "请输入该权限的口令");
                     pwd
