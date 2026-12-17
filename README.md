@@ -1,4 +1,12 @@
-# 自建 TCP 端口映射
+# skillto-n-vibe
+
+基于 Airhand v0.4.7 的 Windows 和 macOS 企业互联试验版，提供远程桌面、远程终端、文件传输及双向 TCP/UDP 端口映射。P2P 与授权中继按业务独立选择。
+
+[构建、部署与联调说明](docs/skillto-n-vibe.md) · [验证记录与校验值](docs/verification.md) · [桌面客户端](apps/desktop) · [管理后台](apps/admin) · [控制及中继服务](services/control) · [网络引擎](crates/network)
+
+当前版本用于隔离联调，尚未通过跨国实测及真实积分验收。Airhand 衍生代码保留上游 [MIT 许可](third_party/airhand/LICENSE)。以下为历史 Go 对照原型，不能替代企业授权通道。
+
+## 自建 TCP 端口映射
 
 程序把访问端的本地端口连到另一端住宅里的固定 TCP 服务。两端使用各自的 libp2p 身份密钥建立加密连接，目标端按 Peer ID 放行。你自己的 VPS 负责协调打洞和中继。
 

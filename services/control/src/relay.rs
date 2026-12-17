@@ -80,8 +80,22 @@ pub async fn serve(ep: Endpoint, db: Shared) {
         });
     }
 }
-fn pair(h: &Half, direct: bool) -> Result<Vec<u8>> {
-    let addr = h.conn.remote_address();
+fn pair(h: &Half, other: &Half, direct: bool) -> Result<Vec<u8>> {
+    if !direct {
+        let empty = "0.0.0.0:0".parse()?;
+        return Ok(serde_json::to_vec(&Pair {
+            remote: empty,
+            local: empty,
+            cert: String::new(),
+            direct: false,
+        })?);
+    }
+    let mut addr = h.conn.remote_address();
+    if addr.ip() == other.conn.remote_address().ip()
+        && matches!(h.join.local.ip(),std::net::IpAddr::V4(ip) if ip.is_private())
+    {
+        addr = h.join.local;
+    }
     Ok(serde_json::to_vec(&Pair {
         remote: addr,
         local: h.join.local,
@@ -90,8 +104,8 @@ fn pair(h: &Half, direct: bool) -> Result<Vec<u8>> {
     })?)
 }
 async fn session(db: &Shared, id: &str, mut a: Half, mut b: Half, direct: bool) -> Result<()> {
-    let pa = pair(&a, direct)?;
-    let pb = pair(&b, direct)?;
+    let pa = pair(&a, &b, direct)?;
+    let pb = pair(&b, &a, direct)?;
     send(&mut a.tx, &pb).await?;
     send(&mut b.tx, &pa).await?;
     if direct {
@@ -162,8 +176,9 @@ async fn session(db: &Shared, id: &str, mut a: Half, mut b: Half, direct: bool) 
     loop {
         tokio::select! {
         _=tick.tick()=>{let mut d=db.lock().unwrap();let Db{sql,live,..}=&mut *d;
-        let grant=live.get_mut(id).and_then(|l|l.allocation.as_mut()).context("expired")?;
-        grant.checkpoint(sql,id,false)?;},
+        if let Some(grant)=live.get_mut(id).context("expired")?.allocation.as_mut(){
+            grant.checkpoint(sql,id,false)?;
+        }},
         Some(result)=jobs.join_next()=>{result??;},
         r=initiator.accept_bi()=>{
         let (at,ar)=r?;let (bt,br)=host.open_bi().await?;
@@ -216,7 +231,7 @@ impl Meter {
                     "remaining quota too small"
                 );
             } else {
-                tokio::task::yield_now().await
+                tokio::time::sleep(Duration::from_millis(1)).await
             }
         }
     }

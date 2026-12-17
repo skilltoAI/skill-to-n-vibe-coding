@@ -240,6 +240,12 @@ impl Files {
         }
     }
 
+    // Raw-stream tests don't run host::session, which unpauses after starting the platform.
+    #[cfg(feature = "test-hooks")]
+    pub fn start_test_desktop(&self) {
+        self.set_paused(false);
+    }
+
     pub(crate) fn paused(&self) -> bool {
         self.0.paused.load(Ordering::Acquire)
     }

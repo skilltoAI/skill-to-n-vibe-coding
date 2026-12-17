@@ -1,6 +1,15 @@
 use super::*;
 use std::time::Duration;
 
+#[derive(Debug)]
+struct Declined;
+impl std::fmt::Display for Declined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("insufficient points")
+    }
+}
+impl std::error::Error for Declined {}
+
 fn platform(op: &str, body: V) -> Result<V> {
     #[cfg(not(test))]
     let base = env::var("SNV_WALLET")?;
@@ -18,8 +27,15 @@ fn platform(op: &str, body: V) -> Result<V> {
         http.post(url).json(&body)
     };
     let r = q.bearer_auth(token()?).send()?;
+    let status = r.status();
     let v: V = r.json()?;
-    ensure!(v["success"] == true, "wallet refused");
+    if op == "reservations" && status.as_u16() == 402 && v["code"] == "insufficient_points" {
+        return Err(Declined.into());
+    }
+    ensure!(
+        status.is_success() && v["success"] == true,
+        "wallet refused"
+    );
     Ok(v["data"].clone())
 }
 pub fn balance(sub: &str) -> Result<u64> {
@@ -37,10 +53,9 @@ pub struct Allocation {
     pub total: u64,
     pub sent: u64,
     pub received: u64,
-    pub saved: u64,
     pub inflight: u64,
 }
-fn month(db: &Connection) -> Result<String> {
+pub fn month(db: &Connection) -> Result<String> {
     Ok(
         db.query_row("SELECT strftime('%Y-%m','now','+8 hours')", [], |r| {
             r.get(0)
@@ -71,10 +86,17 @@ pub fn allocate(db: &Shared, sid: &str) -> Result<()> {
     let ext = match hold(&sub, &id, points) {
         Ok(x) => x,
         Err(e) => {
-            db.lock()
-                .unwrap()
-                .sql
-                .execute("UPDATE holds SET state='unknown' WHERE id=?", [&id])?;
+            db.lock().unwrap().sql.execute(
+                "UPDATE holds SET state=? WHERE id=?",
+                (
+                    if e.is::<Declined>() {
+                        "declined"
+                    } else {
+                        "unknown"
+                    },
+                    &id,
+                ),
+            )?;
             return Err(e);
         }
     };
@@ -105,7 +127,7 @@ pub fn allocate(db: &Shared, sid: &str) -> Result<()> {
                         _ => true,
                     }
             })
-            .map(|a| a.total - a.saved)
+            .map(|a| a.total)
             .sum();
         total = total.min(limit.saturating_sub(used + pending));
     }
@@ -121,7 +143,6 @@ pub fn allocate(db: &Shared, sid: &str) -> Result<()> {
         total,
         sent: 0,
         received: 0,
-        saved: 0,
         inflight: 0,
     });
     Ok(())
@@ -129,10 +150,10 @@ pub fn allocate(db: &Shared, sid: &str) -> Result<()> {
 impl Allocation {
     pub fn checkpoint(&mut self, c: &mut Connection, sid: &str, end: bool) -> Result<()> {
         let n = self.sent + self.received;
-        if n == self.saved && !end {
+        if n == 0 && !end {
             return Ok(());
         }
-        let delta = n - self.saved;
+        let delta = n;
         let tx = c.transaction()?;
         tx.execute("INSERT INTO traffic(month,sub,device,business,bytes) VALUES(?,?,?,?,?) ON CONFLICT(month,sub,device,business) DO UPDATE SET bytes=bytes+excluded.bytes",params![self.month,self.sub,self.device,self.business,delta as i64])?;
         tx.execute(
@@ -150,7 +171,6 @@ impl Allocation {
         self.total -= n;
         self.sent = 0;
         self.received = 0;
-        self.saved = 0;
         Ok(())
     }
     pub fn finish(mut self, c: &mut Connection, sid: &str) -> Result<()> {
@@ -195,7 +215,17 @@ fn resolve(db: &Shared, h: &V) -> Result<()> {
     let points = num(h, "points")?;
     let used = num(h, "used")?;
     if h["state"] == "unknown" {
-        let ext = hold(sub, id, points)?;
+        let ext = match hold(sub, id, points) {
+            Ok(ext) => ext,
+            Err(e) if e.is::<Declined>() => {
+                db.lock()
+                    .unwrap()
+                    .sql
+                    .execute("UPDATE holds SET state='declined' WHERE id=?", [id])?;
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
         db.lock().unwrap().sql.execute(
             "UPDATE holds SET external_id=?,state='release' WHERE id=?",
             (&ext, id),

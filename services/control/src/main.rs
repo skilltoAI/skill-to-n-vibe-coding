@@ -84,7 +84,14 @@ fn rows(c: &Connection, q: &str, args: impl rusqlite::Params) -> Result<V> {
 }
 impl Db {
     fn new(sql: Connection, admin: String, cert: String, addr: String) -> Result<Self> {
-        sql.execute_batch(include_str!("../../../migrations/001.sql"))?;
+        let version: i64 = sql.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        ensure!((0..=2).contains(&version), "unsupported database version");
+        if version == 0 {
+            sql.execute_batch(include_str!("../../../migrations/001.sql"))?;
+        }
+        if version < 2 {
+            sql.execute_batch(include_str!("../../../migrations/002.sql"))?;
+        }
         sql.execute(
             "UPDATE sessions SET ended=unixepoch(),reason='restart' WHERE ended IS NULL",
             [],
@@ -146,6 +153,7 @@ impl Db {
     }
     fn sweep(&mut self) -> Result<()> {
         let ts = now();
+        let month = wallet::month(&self.sql)?;
         self.challenges.retain(|_, v| *v > ts);
         self.auth.retain(|_, v| v.expires > ts);
         let ids = self
@@ -153,6 +161,7 @@ impl Db {
             .iter()
             .filter(|(_, l)| {
                 l.until <= ts
+                    || l.allocation.as_ref().is_some_and(|a| a.month != month)
                     || self.validate(&l.a.src, &l.a.request).is_err()
                     || [&l.a.src, &l.a.request.target]
                         .iter()
@@ -197,6 +206,11 @@ impl Db {
                 id
             }
         };
+        let blocked: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM login_denials WHERE (scope='user' AND subject=?) OR (scope='device' AND subject=?))",
+            (sub,&id), |r| r.get(0)
+        )?;
+        ensure!(!blocked, "login disabled");
         audit(&tx, sub, "login", &id)?;
         tx.commit()?;
         let token = nonce();
@@ -220,8 +234,9 @@ impl Db {
  "devices":rows(c,"SELECT id,sub,name,approved,policy,cap,last_seen FROM devices",[])?,
  "services":rows(c,"SELECT * FROM services WHERE active=1",[])?,
  "sessions":rows(c,"SELECT * FROM sessions ORDER BY started DESC LIMIT 500",[])?,
- "traffic":rows(c,"SELECT * FROM traffic ORDER BY month DESC LIMIT 1000",[])?,
- "holds":rows(c,"SELECT id,sub,points,used,state,created FROM holds ORDER BY created DESC LIMIT 500",[])?,
+ "traffic":rows(c,"SELECT month,sub,device,kind,target,business,bytes FROM traffic LEFT JOIN business_types USING(business) ORDER BY month DESC LIMIT 1000",[])?,
+ "totals":rows(c,"SELECT sub,kind,sum(bytes) AS bytes FROM traffic LEFT JOIN business_types USING(business) WHERE month=strftime('%Y-%m','now','+8 hours') GROUP BY sub,kind ORDER BY sub,kind",[])?,
+ "holds":rows(c,"SELECT id,sub,points,bytes,used,state,created FROM holds ORDER BY created DESC LIMIT 500",[])?,
  "audit":rows(c,"SELECT * FROM audit ORDER BY id DESC LIMIT 500",[])?}));
             }
             "policy" => {
@@ -230,7 +245,9 @@ impl Db {
                 let p = num(v, "policy")?;
                 ensure!(p <= ALL as u64);
                 let cap = num(v, "cap")?;
-                let n = match field(v, "type")? {
+                let scope = field(v, "type")?;
+                let tx = c.unchecked_transaction()?;
+                let n = match scope {
                     "user" => c.execute(
                         "UPDATE users SET enabled=?,policy=?,cap=?,department=? WHERE sub=?",
                         params![
@@ -248,8 +265,44 @@ impl Db {
                     _ => bail!("bad type"),
                 };
                 ensure!(n == 1);
-                if !enabled || p & LOGIN as u64 == 0 {
-                    self.auth.retain(|_, u| u.device != id && u.sub != id);
+                let deny_login = !enabled || p & LOGIN as u64 == 0;
+                if deny_login {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO login_denials(scope,subject) VALUES(?,?)",
+                        (scope, id),
+                    )?;
+                } else {
+                    tx.execute(
+                        "DELETE FROM login_denials WHERE scope=? AND subject=?",
+                        (scope, id),
+                    )?;
+                }
+                tx.commit()?;
+                // A smaller administrative cap must also invalidate any outstanding reservation.
+                let affected = self
+                    .live
+                    .iter()
+                    .filter_map(|(sid, l)| {
+                        let a = l.allocation.as_ref()?;
+                        if (scope == "user" && a.sub == id) || (scope == "device" && a.device == id)
+                        {
+                            Some(sid.clone())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                for sid in affected {
+                    self.stop(&sid, "quota changed")?;
+                }
+                if deny_login {
+                    self.auth.retain(|_, u| {
+                        if scope == "user" {
+                            u.sub != id
+                        } else {
+                            u.device != id
+                        }
+                    });
                 }
             }
             "revoke" => {
@@ -367,6 +420,12 @@ impl Db {
                     expires,
                     token: nonce(),
                 };
+                if a.request.route == "relay" {
+                    c.execute(
+                        "INSERT OR IGNORE INTO business_types(business,kind,target) VALUES(?,?,?)",
+                        (a.key(), &a.request.kind, &a.request.target),
+                    )?;
+                }
                 let mut b = a.clone();
                 b.token = nonce();
                 audit(c, id, op, &sid)?;

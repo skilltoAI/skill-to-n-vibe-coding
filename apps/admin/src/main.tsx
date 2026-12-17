@@ -30,7 +30,8 @@ const resources: Record<string, string> = {
   devices: "设备审批",
   services: "发布服务",
   sessions: "业务连接",
-  traffic: "流量统计",
+  totals: "本月用户用量",
+  traffic: "流量明细",
   holds: "积分流水",
   audit: "操作审计",
 };
@@ -76,9 +77,10 @@ const fields: Record<string, string> = {
   bytes: "中继流量",
   month: "月份",
   device: "设备",
+  target: "目标设备",
   business: "业务编号",
   points: "预留积分",
-  used: "实扣积分",
+  used: "应结积分",
   state: "结算状态",
   created: "创建时间",
   ts: "时间",
@@ -92,8 +94,9 @@ const visible: Record<string, string> = {
   devices: "id name sub approved last_seen cap policy",
   services: "name protocol port owner grantee",
   sessions: "src dst payer kind entry route sent received started ended reason",
-  traffic: "month sub device business bytes",
-  holds: "sub id points used state created",
+  totals: "sub kind bytes",
+  traffic: "month sub device kind target business bytes",
+  holds: "sub id points bytes used state created",
   audit: "ts actor event object",
 };
 const terms: Record<string, string> = {
@@ -110,12 +113,11 @@ const terms: Record<string, string> = {
   settle: "待结算",
   release: "待释放",
   unknown: "需核对",
+  declined: "预留被拒",
   creating: "正在预留",
 };
 const gb = (n: number) =>
   (n / 1e9).toLocaleString("zh-CN", { maximumFractionDigits: 5 }) + " GB";
-const month = () =>
-  new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 7);
 function cell(k: string, v: RowData[string]) {
   if (v == null)
     return k === "ended" ? <Tag color="processing">进行中</Tag> : "—";
@@ -298,8 +300,7 @@ function App() {
     [
       "本月中继",
       gb(
-        data.traffic
-          .filter((t) => t.month === month())
+        data.totals
           .reduce((n, r) => n + Number(r.bytes), 0),
       ),
     ],
@@ -378,7 +379,7 @@ function App() {
         </Card>
         <Typography.Paragraph type="secondary">
           每 10 秒更新。流量使用十进制 GB，导出为字节。仅展示受管业务，近 500
-          条会话与积分流水。
+          条会话与积分流水。明细展示最近 1000 条，本月汇总按北京时间统计全部记录。
         </Typography.Paragraph>
         {edit && (
           <Modal

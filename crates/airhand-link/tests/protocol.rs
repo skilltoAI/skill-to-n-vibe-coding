@@ -445,7 +445,7 @@ fn fixture_matches_the_implementation() {
     let want = fixture();
     let text = serde_json::to_string_pretty(&want).unwrap() + "\n";
     let contract_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../client/tests/protocol-contract.ts");
+        .join("../../apps/desktop/tests/protocol-contract.ts");
     // 字面量由 Rust 生成并由 tsc 检查，不能把 JSON.parse 的 any 当作类型契约。
     let contract_data = json!({
         "input": want["input"], "commands": want["commands"], "connectOptions": want["connectOptions"],
