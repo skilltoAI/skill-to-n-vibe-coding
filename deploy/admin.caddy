@@ -1,0 +1,7 @@
+@admin path /admin /admin/*
+handle @admin {
+    request_body {
+        max_size 16384
+    }
+    reverse_proxy 127.0.0.1:8845
+}

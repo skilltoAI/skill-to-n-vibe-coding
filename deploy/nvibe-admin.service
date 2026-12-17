@@ -1,0 +1,21 @@
+[Unit]
+Description=SkillTo NVibe administrator SSO gateway
+After=network-online.target skillto-n-vibe.service
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/skillto-n-vibe/admin
+EnvironmentFile=/etc/skillto-n-vibe/admin.env
+ExecStart=/usr/bin/python3 -B admin_gateway.py
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+MemoryMax=128M
+TasksMax=48
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

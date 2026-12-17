@@ -141,6 +141,7 @@ function cell(k: string, v: RowData[string]) {
     (terms[str] ?? str)
   );
 }
+const webAdmin = location.pathname === "/admin" || location.pathname === "/admin/";
 function App() {
   const [token, key] = useState(""),
     [data, load] = useState<Data>(),
@@ -150,15 +151,20 @@ function App() {
     [edit, set] = useState<RowData>(),
     [pending, spin] = useState(false);
   async function fetchAdmin(op: string, body: object = {}) {
-    const r = await fetch("/api/v1/admin-" + op, {
+    const r = await fetch((webAdmin ? "/admin/api/" : "/api/v1/admin-") + op, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: "Bearer " + token,
+        ...(webAdmin ? {} : { Authorization: "Bearer " + token }),
       },
       body: JSON.stringify(body),
       cache: "no-store",
     });
+    if (webAdmin && (r.status === 401 || r.status === 403)) {
+      load(undefined);
+      set(undefined);
+      throw Error("管理员授权已失效，请重新登录。");
+    }
     if (!r.ok) throw Error("授权失败或请求被拒绝，请检查管理员权限。");
     return r.json();
   }
@@ -170,6 +176,9 @@ function App() {
       fail(String(e));
     }
   }
+  useEffect(() => {
+    if (webAdmin) void refresh();
+  }, []);
   useEffect(() => {
     if (!data) return;
     const t = setInterval(refresh, 10000);
@@ -187,6 +196,12 @@ function App() {
       spin(false);
     }
   }
+  if (!data && webAdmin)
+    return (
+      <Card style={{ maxWidth: 420, margin: "15vh auto" }}>
+        {error ? <><Alert type="error" message={error} /><Button href="/admin">重新登录</Button></> : "正在加载企业控制台…"}
+      </Card>
+    );
   if (!data)
     return (
       <Card style={{ maxWidth: 420, margin: "15vh auto" }}>
@@ -337,7 +352,13 @@ function App() {
           <Space>
             <Button onClick={refresh}>刷新</Button>
             <Button
-              onClick={() => {
+              onClick={async () => {
+                if (webAdmin) {
+                  const result = await fetch("/admin/logout", { method: "POST" }).catch(() => null);
+                  if (!result?.ok) return fail("退出失败，请重试。");
+                  location.replace("/admin/signed-out");
+                  return;
+                }
                 key("");
                 load(undefined);
                 set(undefined);
