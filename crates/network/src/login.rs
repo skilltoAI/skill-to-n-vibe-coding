@@ -49,17 +49,57 @@ pub fn verify_token(token: &str, issuer: &str, keys: &V, challenge: Option<&str>
     }
     Ok(claims)
 }
-pub async fn post(base: &str, op: &str, token: &str, data: &V) -> Result<V> {
-    ensure!(base.starts_with("https://") || base.starts_with("http://127.0.0.1:"));
-    let r = reqwest::Client::builder()
+fn client() -> Result<&'static reqwest::Client> {
+    static HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(http) = HTTP.get() {
+        return Ok(http);
+    }
+    let http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(6))
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
-        .build()?
+        .build()?;
+    Ok(HTTP.get_or_init(|| http))
+}
+
+async fn send(
+    request: reqwest::RequestBuilder,
+    stage: &str,
+    replay_safe: bool,
+) -> Result<reqwest::Response> {
+    // Only a connection failure before transmission permits retrying a write.
+    let mut attempt = 0;
+    loop {
+        let result = request.try_clone().context("请求无法重建")?.send().await;
+        let retry = match &result {
+            Ok(response) => replay_safe && matches!(response.status().as_u16(), 502..=504),
+            Err(err) => err.is_connect() || (replay_safe && (err.is_timeout() || err.is_request())),
+        };
+        if !retry || attempt == 2 {
+            return result.map_err(|err| {
+                let reason = if err.is_timeout() {
+                    "连接超时"
+                } else {
+                    "网络连接失败"
+                };
+                anyhow::anyhow!(
+                    "{stage}时{reason}（已尝试 {} 次），请检查网络和系统代理后重试。",
+                    attempt + 1
+                )
+            });
+        }
+        attempt += 1;
+        tokio::time::sleep(Duration::from_millis(350 * attempt)).await;
+    }
+}
+
+pub async fn post(base: &str, op: &str, token: &str, data: &V) -> Result<V> {
+    ensure!(base.starts_with("https://") || base.starts_with("http://127.0.0.1:"));
+    let request = client()?
         .post(format!("{base}/api/v1/{op}"))
         .bearer_auth(token)
-        .json(data)
-        .send()
-        .await?;
+        .json(data);
+    let r = send(request, "连接企业控制服务", op == "challenge").await?;
     ensure!(
         r.status().is_success(),
         "请求被拒绝或授权过期 ({})",
@@ -76,13 +116,9 @@ pub async fn signin(
 ) -> Result<V> {
     use ed25519_dalek::{Signer, SigningKey};
     ensure!(issuer.starts_with("https://") || issuer.starts_with("http://127.0.0.1:"));
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let meta: V = http
-        .get(format!("{issuer}/.well-known/openid-configuration"))
-        .send()
+    let http = client()?;
+    let discovery = http.get(format!("{issuer}/.well-known/openid-configuration"));
+    let meta: V = send(discovery, "读取官网登录配置", true)
         .await?
         .error_for_status()?
         .json()
@@ -120,27 +156,27 @@ pub async fn signin(
  return Ok::<_,anyhow::Error>(code)
  }
  }).await??;
-    let tok: V = http
-        .post(strval(&meta, "token_endpoint")?)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("code", &code),
-            ("client_id", CLIENT),
-            ("redirect_uri", CALLBACK),
-            ("code_verifier", &verifier),
-        ])
-        .send()
+    let exchange = http.post(strval(&meta, "token_endpoint")?).form(&[
+        ("grant_type", "authorization_code"),
+        ("code", &code),
+        ("client_id", CLIENT),
+        ("redirect_uri", CALLBACK),
+        ("code_verifier", &verifier),
+    ]);
+    let tok: V = send(exchange, "验证官网登录授权", false)
         .await?
         .error_for_status()?
         .json()
         .await?;
-    let jwks: V = http
-        .get(strval(&meta, "jwks_uri")?)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let jwks: V = send(
+        http.get(strval(&meta, "jwks_uri")?),
+        "读取官网签名公钥",
+        true,
+    )
+    .await?
+    .error_for_status()?
+    .json()
+    .await?;
     let id = strval(&tok, "id_token")?;
     verify_token(id, issuer, &jwks, Some(n))?;
     let sk = SigningKey::from_bytes(&key);
