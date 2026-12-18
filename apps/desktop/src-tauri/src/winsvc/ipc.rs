@@ -715,8 +715,15 @@ mod tests {
     use crate::status;
 
     /// 被控端一侧和托盘一侧的消息往返。管道的所有者是运行测试的用户：托盘本来会拒绝它（不是 SYSTEM），这里不检查
-    #[tokio::test]
-    async fn status_and_commands() {
+    #[test]
+    fn status_and_commands() {
+        // Match desktop startup: LINK creates a broker using Tauri's runtime.
+        // Initialize it before entering the async pipe test.
+        let _local = crate::config::link();
+        tauri::async_runtime::block_on(check_status_and_commands());
+    }
+
+    async fn check_status_and_commands() {
         let name = format!(r"\\.\pipe\airhand-test-{:016x}", rand::random::<u64>());
         let hub = status::new_hub();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
