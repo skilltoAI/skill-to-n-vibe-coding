@@ -1,5 +1,22 @@
 import { useEffect, useState } from "react";
-import { Logo } from "./Logo";
+import {
+  DeviceGallery,
+  CopyButton,
+  Panel,
+  Swap,
+  type Device,
+  type Share,
+} from "./DeviceGallery";
+import {
+  IconMonitor,
+  IconHistory,
+  IconLink,
+  IconDownload,
+  IconBolt,
+  IconShield,
+  IconLogOut,
+} from "./Icons";
+import { useLang } from "../lib/i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { openSession, openTerminal, hostAction } from "../lib/actions";
 import { store, useStore } from "../lib/store";
@@ -7,7 +24,6 @@ import { api } from "../lib/api";
 import { presetSettings } from "../lib/presets";
 import "./company.css";
 
-type Device = { id: string; name: string; last_seen: number };
 type Service = {
   id: string;
   name: string;
@@ -36,10 +52,12 @@ type Session = Saved & {
 type State = {
   id: string;
   signed: boolean;
-  approved: boolean;
+  enabled: boolean;
   slots: string[];
   connecting: boolean;
   devices?: Device[];
+  shareCode?: string;
+  shares?: Share[];
   services?: Service[];
   sessions?: Session[];
   local: string[];
@@ -47,9 +65,17 @@ type State = {
   error: string;
   root: string;
   traffic?: { month: string; device: string; bytes: number }[];
-  account?: { device_cap: number; user_cap: number; tail: number }[];
+  membership?: { plan: string; until: number; source: string };
+  orders?: {
+    id: string;
+    plan: string;
+    state: string;
+    amount_fen: number;
+    created: number;
+  }[];
+  plans?: { plan: string; amount_fen: number }[];
 };
-const scopes: Record<string, string> = {
+const cnScopes: Record<string, string> = {
   "": "完整权限（含文件与终端）",
   desk: "仅远程桌面",
   map: "仅端口映射",
@@ -77,15 +103,25 @@ function ready(server: string) {
     check();
   });
 }
-const menus = [
-  "远程设备",
+const navIcons = [
+  IconMonitor,
+  Swap,
+  IconLink,
+  IconDownload,
+  IconBolt,
+  IconShield,
+  IconHistory,
+];
+const cnMenus = [
+  "我的设备",
   "端口映射",
   "我的服务",
   "文件管理",
-  "流量与积分",
-  "本机安全",
+  "会员中心",
+  "安全中心",
+  "最近连接",
 ];
-const kinds: Record<string, string> = {
+const cnKinds: Record<string, string> = {
   desktop: "远程桌面",
   terminal: "远程终端",
   files: "文件下载",
@@ -98,18 +134,76 @@ const call = <T,>(op: string, data: unknown = {}) =>
 const gb = (n = 0) =>
   (n / 1e9).toLocaleString("zh-CN", { maximumFractionDigits: 4 }) + " GB";
 const fmt = (id: string) => id?.replace(/(\d{3})(?=\d)/g, "$1 ");
-const routeName = (r: string) => (r === "direct" ? "仅 P2P" : "高速中继");
+
 const time = (n: number) =>
   new Date(n * 1000).toLocaleString("zh-CN", { hour12: false });
 export function Company() {
+  const zh = useLang() === "zh";
+  const kinds: Record<string, string> = zh
+    ? cnKinds
+    : {
+        desktop: "Desktop",
+        terminal: "Terminal",
+        files: "Download",
+        upload: "Upload",
+        forward: "Remote → Local",
+        reverse: "Local → Remote",
+      };
+  const routeName = (r: string) =>
+    r === "direct" ? (zh ? "仅 P2P" : "P2P") : zh ? "高速中继" : "Relay";
+  const scopes = zh
+    ? cnScopes
+    : {
+        "": "Full access",
+        desk: "Desktop",
+        map: "Mappings",
+        both: "Desktop and mappings",
+      };
+  const menus = zh
+    ? cnMenus
+    : [
+        "My devices",
+        "Mappings",
+        "My services",
+        "File transfer",
+        "Membership",
+        "Security",
+        "Recent",
+      ];
+  const [panel, setPanel] = useState(false);
+  const [quick, setQuick] = useState(false);
+  function openDevice(id: string, mapping: boolean) {
+    if (busy) return;
+    choose(id);
+    password("");
+    one(false);
+    tip("");
+    setKind(mapping ? "forward" : "desktop");
+    setQuick(!peers.some((d) => d.id === id));
+    setPanel(!mapping);
+    tab(mapping ? 1 : 0);
+  }
+  function closePanel() {
+    setPanel(false);
+    setQuick(false);
+    choose("");
+    password("");
+
+    tip("");
+  }
+
   const [s, set] = useState<State>(),
     [page, tab] = useState(0),
     [msg, tip] = useState(""),
     [busy, wait] = useState(false);
-  const [base, baseSet] = useState(
-      localStorage.getItem("snv.base") || "https://nvibe.skillto.ai",
-    ),
-    [points, balance] = useState<number>();
+  const base = "https://nvibe.skillto.ai";
+  const [offer, showOffer] = useState<{
+    plan: string;
+    amount_fen: number;
+    upgrade: boolean;
+    expires: number;
+    key: string;
+  }>();
   const [target, choose] = useState(""),
     [kind, mode] = useState("desktop"),
     [route, path] = useState("direct"),
@@ -117,8 +211,7 @@ export function Company() {
     [temp, one] = useState(false);
   const [pub, select] = useState(""),
     [port, entry] = useState(18080),
-    [remember, auto] = useState(false),
-    [cap, limit] = useState(100);
+    [remember, auto] = useState(false);
   const [newPass, pass] = useState(""),
     [code, show] = useState(""),
     [fileId, files] = useState(""),
@@ -127,7 +220,6 @@ export function Company() {
   const [items, list] = useState<
     { dir: boolean; name: string; size: number }[]
   >([]);
-  const [quote, confirm] = useState(false);
   const host = useStore((st) => st.host);
   useEffect(() => {
     let live = true;
@@ -146,12 +238,6 @@ export function Company() {
       clearInterval(timer);
     };
   }, []);
-  useEffect(() => {
-    if (s?.approved)
-      void call<{ points: number }>("balance")
-        .then((x) => balance(x.points))
-        .catch(() => balance(undefined));
-  }, [s?.approved]);
   async function act(fn: () => Promise<unknown>) {
     if (busy) return;
     wait(true);
@@ -164,6 +250,17 @@ export function Company() {
       wait(false);
     }
   }
+  const historyKey = "nv.recent." + s?.id;
+  const recent = (): string[] => {
+    try {
+      const r = JSON.parse(localStorage.getItem(historyKey) || "[]");
+      return Array.isArray(r)
+        ? r.filter((id) => typeof id === "string" && /^\d{9}$/.test(id))
+        : [];
+    } catch {
+      return [];
+    }
+  };
   const peers = s?.devices?.filter((d) => d.id !== s.id) ?? [];
   const peer = peers.find((d) => d.id === target);
   const services =
@@ -184,7 +281,7 @@ export function Company() {
     setCached(null);
     setDesktopSlot(null);
     setUseDesktop(false);
-    if (mapping && target && s?.approved && !temp)
+    if (mapping && target && s?.enabled && !temp)
       void call<{ slot: string } | null>("mappingDesktop", { target, kind })
         .then((v) => {
           if (live && v) setDesktopSlot(v.slot);
@@ -193,8 +290,8 @@ export function Company() {
           if (live) tip(String(e));
         });
     chooseSlot("");
-    confirm(false);
-    if (target && s?.approved && !temp)
+
+    if (!quick && target && s?.enabled && !temp)
       void call<{ slot: string } | null>("peer", { target, kind })
         .then((v) => {
           if (live && v) {
@@ -208,8 +305,9 @@ export function Company() {
     return () => {
       live = false;
     };
-  }, [target, kind, temp, s?.id, s?.approved]);
-  const reuse = !temp && (useDesktop ? desktopSlot === slot : cached === slot);
+  }, [target, kind, temp, s?.id, s?.enabled, quick]);
+  const reuse =
+    !quick && !temp && (useDesktop ? desktopSlot === slot : cached === slot);
   const relay = route === "relay";
   const active = s?.sessions?.filter((x) => !x.ended) ?? [];
   const month = new Date(Date.now() + 8 * 36e5).toISOString().slice(0, 7);
@@ -218,7 +316,20 @@ export function Company() {
     dev = volume
       .filter((t) => t.device === s?.id)
       .reduce((v, t) => v + t.bytes, 0);
-  const account = s?.account?.[0];
+  const membership = s?.membership;
+  const canStart =
+    membership?.plan === "relay" || (!relay && membership?.plan === "direct");
+  const title = (p?: string) =>
+    p === "relay"
+      ? zh
+        ? "高速中继"
+        : "Relay"
+      : p === "direct"
+        ? "P2P"
+        : zh
+          ? "普通用户"
+          : "Free";
+  const price = (n: number) => "¥" + (n / 100).toFixed(2);
   const file = active.find((x) => x.id === fileId);
   async function browse(id: string, p: string) {
     const r = await call<{ files: typeof items }>("file", {
@@ -230,7 +341,6 @@ export function Company() {
     files(id);
   }
   async function start() {
-    confirm(false);
     const res = await call<{
       id: string;
       server: string;
@@ -240,6 +350,7 @@ export function Company() {
     }>("start", {
       password: useDesktop ? "" : pwd,
       useDesktop,
+      quick,
       request: {
         target,
         kind,
@@ -250,11 +361,11 @@ export function Company() {
         entry: mapping ? port : 0,
         service: mapping ? pub : null,
         remember: mapping && !temp && remember,
-        limit: mapping && remember && relay ? cap * 1e8 : 0,
+        limit: 0,
       },
     });
     password("");
-    if (!temp && !res.cacheFailed) setCached(slot);
+    if (!quick && !temp && !res.cacheFailed) setCached(slot);
     setUseDesktop(false);
     if (res.cacheFailed) tip("已连接，但系统钥匙串无法保存口令");
     if (kind === "desktop" || kind === "terminal") {
@@ -298,21 +409,38 @@ export function Company() {
       await browse(res.id, ".");
       tab(3);
     } else tip("已建立授权通道，请核对入口端口状态。");
+    try {
+      localStorage.setItem(
+        historyKey,
+        JSON.stringify(
+          [target, ...recent().filter((id) => id !== target)].slice(0, 30),
+        ),
+      );
+    } catch {
+      /* local history is optional */
+    }
+    if (!mapping) closePanel();
   }
   function setKind(k: string) {
     mode(k);
     select("");
     auto(false);
     path("direct");
-    confirm(false);
   }
   const connect = (
     <section>
-      <h3>{mapping ? "创建映射" : "建立连接"}</h3>
+      <h3>
+        {mapping
+          ? zh
+            ? "创建映射"
+            : "Create mapping"
+          : zh
+            ? "建立连接"
+            : "Connect"}
+      </h3>
       {kind === "reverse" && peer && (
         <p>
-          使用 {peer.name} 的访问口令。连接成功后，在 {peer.name} 上访问
-          127.0.0.1:{port}，即可连接本机发布的服务。
+          {zh ? "对方入口" : "Remote entry"} · {peer.name} · 127.0.0.1:{port}
         </p>
       )}
       <div className="nvrow">
@@ -335,14 +463,25 @@ export function Company() {
       {mapping && (
         <div className="nvrow">
           <select value={pub} onChange={(e) => select(e.target.value)}>
-            <option value="">选择已发布服务</option>
+            <option value="">
+              {zh ? "选择已发布服务" : "Select a service"}
+            </option>
             {services.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name} · {p.protocol.toUpperCase()} {p.port}
               </option>
             ))}
           </select>
-          <span>{kind === "forward" ? "本机" : "对方"}入口 127.0.0.1</span>
+          <span>
+            {kind === "forward"
+              ? zh
+                ? "本机"
+                : "Local"
+              : zh
+                ? "对方"
+                : "Remote"}{" "}
+            127.0.0.1
+          </span>
           <input
             type="number"
             min="1"
@@ -361,7 +500,6 @@ export function Company() {
             onChange={(e) => {
               chooseSlot(e.target.value);
               password("");
-              confirm(false);
             }}
           >
             {Object.entries(scopes)
@@ -389,22 +527,33 @@ export function Company() {
                 setUseDesktop(e.target.checked);
                 chooseSlot(e.target.checked ? desktopSlot : (cached ?? ""));
                 password("");
-                confirm(false);
               }}
             />
-            使用此设备已验证的桌面口令
+            {zh ? "使用此设备已验证的桌面口令" : "Use saved desktop password"}
           </label>
         )}
         <input
           disabled={useDesktop}
           placeholder={
             useDesktop
-              ? "使用已保存的桌面口令"
+              ? zh
+                ? "使用已保存的桌面口令"
+                : "Saved desktop password"
               : reuse
-                ? "已保存 · 留空自动使用，输入可更新"
+                ? zh
+                  ? "已保存 · 留空自动使用，输入可更新"
+                  : "Saved · Leave blank to reuse"
                 : temp
-                  ? "输入一次性口令"
-                  : "输入对端口令，验证成功后保存在本机"
+                  ? zh
+                    ? "输入一次性口令"
+                    : "One-time password"
+                  : quick
+                    ? zh
+                      ? "输入访问口令，本次不保存"
+                      : "Password for this session only"
+                    : zh
+                      ? "输入对端口令，验证成功后保存在本机"
+                      : "Password · saved after verification"
           }
           type="password"
           autoComplete="off"
@@ -422,7 +571,7 @@ export function Company() {
               })
             }
           >
-            忘记口令
+            {zh ? "忘记口令" : "Forget password"}
           </button>
         )}
         <label>
@@ -434,7 +583,7 @@ export function Company() {
               auto(false);
             }}
           />{" "}
-          临时口令
+          {zh ? "临时口令" : "One-time password"}
         </label>
       </div>
       <div className="nvrow">
@@ -446,8 +595,8 @@ export function Company() {
             auto(false);
           }}
         >
-          <option value="direct">免费 · 仅 P2P</option>
-          <option value="relay">高速中继 · 10 积分/GB</option>
+          <option value="direct">P2P</option>
+          <option value="relay">{zh ? "高速中继" : "Relay"}</option>
         </select>
         {mapping && !temp && (
           <label>
@@ -456,63 +605,52 @@ export function Company() {
               checked={remember}
               onChange={(e) => auto(e.target.checked)}
             />{" "}
-            允许自动恢复{relay ? "并扣分" : ""}
+            {zh ? "自动恢复" : "Auto-resume"}
           </label>
         )}
-        {mapping && remember && relay && (
-          <label>
-            每月上限{" "}
-            <input
-              type="number"
-              min="1"
-              value={cap}
-              onChange={(e) => limit(+e.target.value)}
-            />{" "}
-            积分
-          </label>
-        )}
-        <button
-          className="primary"
-          disabled={
-            busy ||
-            !peer ||
-            (!pwd && !reuse) ||
-            (mapping &&
-              (!pub || port < 1 || port > 65535 || !Number.isInteger(port))) ||
-            (relay && remember && (!Number.isInteger(cap) || cap < 1))
-          }
-          onClick={() => (relay ? confirm(true) : void act(start))}
-        >
-          {busy ? "正在处理…" : relay ? "查看费用" : "开始直连"}
-        </button>
-      </div>
-      {quote && (
-        <div className="notice">
-          <strong>确认使用高速中继</strong>
-          <p>
-            {peer?.name} · {kinds[kind]} · 10
-            积分/GB。双向合计，由本账号承担。预留最多 10
-            积分，未用部分释放。余额 {points ?? "待查询"} 积分。
-            {remember
-              ? "自动恢复上限 " + cap + " 积分/月。"
-              : "本次结束后不自动付费。"}
-          </p>
-          <button onClick={() => confirm(false)}>取消</button>{" "}
+        {canStart ? (
           <button
             className="primary"
-            disabled={busy}
+            disabled={
+              busy ||
+              (!peer && !quick) ||
+              (!pwd && !reuse) ||
+              (mapping &&
+                (!pub || port < 1 || port > 65535 || !Number.isInteger(port)))
+            }
             onClick={() => void act(start)}
           >
-            确认开启并按量扣分
+            {busy ? "…" : zh ? "开始连接" : "Connect"}
           </button>
-        </div>
-      )}
+        ) : (
+          <button
+            className="primary"
+            onClick={() => {
+              closePanel();
+              tab(4);
+            }}
+          >
+            {zh ? "查看会员方案" : "View plans"}
+          </button>
+        )}
+      </div>
     </section>
   );
   const rows = (sessions: Session[]) => (
     <section>
-      <h3>业务会话</h3>
-      {sessions.length === 0 && <p>没有运行中的业务。</p>}
+      <h3>
+        {page === 0
+          ? zh
+            ? "运行中"
+            : "Running"
+          : zh
+            ? "业务会话"
+            : "Sessions"}{" "}
+        · {sessions.length}
+      </h3>
+      {sessions.length === 0 && (
+        <p>{zh ? "没有运行中的业务。" : "No active sessions."}</p>
+      )}
       {sessions.map((x) => (
         <div className="nvrow line" key={x.id}>
           <b>{kinds[x.kind]}</b>
@@ -521,12 +659,20 @@ export function Company() {
             {x.entry ? "/ " + x.entry : ""}
           </small>
           <span>{routeName(x.route)}</span>
-          <span>{x.route === "relay" ? gb(x.sent + x.received) : "免费"}</span>
+          <span>{x.route === "relay" ? gb(x.sent + x.received) : "P2P"}</span>
           {x.ended ? (
             <small>已结束 · {time(x.started)}</small>
           ) : (
             <>
-              <span>{s?.local.includes(x.id) ? "已连接" : "协商中"}</span>
+              <span>
+                {s?.local.includes(x.id)
+                  ? zh
+                    ? "已连接"
+                    : "Connected"
+                  : zh
+                    ? "协商中"
+                    : "Connecting"}
+              </span>
               {["files", "upload"].includes(x.kind) && x.src === s?.id && (
                 <button
                   onClick={() =>
@@ -536,7 +682,7 @@ export function Company() {
                     })
                   }
                 >
-                  打开
+                  {zh ? "打开" : "Open"}
                 </button>
               )}
               <button
@@ -553,7 +699,7 @@ export function Company() {
                   })
                 }
               >
-                停止
+                {zh ? "停止" : "Stop"}
               </button>
             </>
           )}
@@ -564,77 +710,96 @@ export function Company() {
   return (
     <div className="nv">
       <aside>
-        <div className="nvbrand">
-          <Logo size={36} />
-          skillto-n-vibe
-        </div>
-        {menus.map((m, i) => (
-          <button
-            key={m}
-            className={page === i ? "selected" : ""}
-            disabled={!s?.approved && i !== 5}
-            onClick={() => {
-              tab(i);
-              setKind(i === 1 ? "forward" : "desktop");
-              tip("");
-            }}
-          >
-            <small>0{i + 1}</small>
-            {m}
-          </button>
-        ))}
+        {[0, 6, 1, 2, 3, 4, 5].map((i) => {
+          const m = menus[i];
+          const Icon = navIcons[i];
+          return (
+            <button
+              key={m}
+              className={page === i ? "nav-item selected" : "nav-item"}
+              disabled={!s?.enabled && i !== 5}
+              onClick={() => {
+                tab(i);
+                setKind(i === 1 ? "forward" : "desktop");
+                tip("");
+              }}
+            >
+              <Icon />
+              {m}
+            </button>
+          );
+        })}
         <div className="nvfooter">
-          <small>本机 ID</small>
-          <strong>{fmt(s?.id ?? "") || "未登录"}</strong>
+          {s?.enabled && (
+            <button className="on" onClick={() => tab(4)}>
+              {title(membership?.plan)}{" "}
+              {membership?.source === "trial"
+                ? zh
+                  ? "· 试用"
+                  : "· Trial"
+                : ""}
+            </button>
+          )}
+          <div className="local-id">
+            <div>
+              <small>{zh ? "本机 ID" : "This device"}</small>
+              {s?.id && (
+                <CopyButton
+                  value={s.id}
+                  label={zh ? "复制本机 ID" : "Copy my ID"}
+                />
+              )}
+            </div>
+            <strong>
+              {fmt(s?.id ?? "") || (zh ? "未登录" : "Signed out")}
+            </strong>
+          </div>
           {s?.signed && (
             <button
+              className="nav-item"
               onClick={() =>
                 void act(async () => {
                   await call("logout");
                   tab(0);
-                  balance(undefined);
+                  showOffer(undefined);
                   show("");
                   password("");
                 })
               }
             >
-              退出登录
+              <IconLogOut />
+              {zh ? "退出登录" : "Sign out"}
             </button>
           )}
         </div>
       </aside>
       <article>
-        <header>
-          <h2>{menus[page]}</h2>
-          <span>
-            {s?.approved
-              ? "● 已审批"
-              : s?.connecting
-                ? "正在连接"
-                : s?.signed
-                  ? "等待审批"
-                  : "尚未登录"}
-          </span>
-        </header>
-        {(msg || s?.error) && (
+        {(!s?.enabled || page !== 0) && (
+          <header>
+            <h2>{menus[page]}</h2>
+            <span>
+              {s?.signed
+                ? title(membership?.plan)
+                : zh
+                  ? "尚未登录"
+                  : "Signed out"}
+            </span>{" "}
+          </header>
+        )}
+        {!panel && (msg || s?.error) && (
           <div className="notice" role="status">
             {msg || s?.error}
           </div>
         )}
         {!s?.signed && page !== 5 ? (
           <section>
-            <h3>连接企业控制服务</h3>
-            <p>首次登录需管理员审批。此设备可保持登录 210 天。</p>
+            <h3>skillto-n-vibe</h3>
+            <p>
+              {zh
+                ? "此设备可保持登录 210 天。"
+                : "Stay signed in on this device for up to 210 days."}
+            </p>
             <div className="nvrow">
-              <input
-                value={base}
-                placeholder="https://企业控制服务地址"
-                onChange={(e) => {
-                  baseSet(e.target.value);
-                  if (e.target.value.startsWith("https://"))
-                    localStorage.setItem("snv.base", e.target.value);
-                }}
-              />
               <button
                 disabled={busy || !base.startsWith("https://")}
                 className="primary"
@@ -645,17 +810,24 @@ export function Company() {
                   })
                 }
               >
-                {busy ? "等待浏览器授权…" : "通过 skillto.ai 登录"}
+                {busy
+                  ? zh
+                    ? "等待浏览器授权…"
+                    : "Waiting for browser…"
+                  : zh
+                    ? "通过 skillto.ai 登录"
+                    : "Sign in with skillto.ai"}
               </button>
             </div>
           </section>
         ) : page === 5 ? (
           <>
             <section>
-              <h3>独立访问口令</h3>
+              <h3>{zh ? "独立访问口令" : "Access passwords"}</h3>
               <p>
-                每种权限可设置一个独立口令，至少 12
-                位。连接时选择对应权限。更换或删除会断开连接并撤销映射凭据。
+                {zh
+                  ? "每种权限可设置一个独立口令，至少 12 位。更换或删除会断开连接并撤销映射凭据。"
+                  : "Use at least 12 characters. Changing a password disconnects sessions and revokes saved mapping permissions."}
               </p>
               <div className="nvrow">
                 <select
@@ -668,7 +840,14 @@ export function Company() {
                 >
                   {Object.entries(scopes).map(([k, v]) => (
                     <option key={k} value={k}>
-                      {v} · {s?.slots.includes(k) ? "已设置" : "未设置"}
+                      {v} ·{" "}
+                      {s?.slots.includes(k)
+                        ? zh
+                          ? "已设置"
+                          : "Set"
+                        : zh
+                          ? "未设置"
+                          : "Not set"}
                     </option>
                   ))}
                 </select>
@@ -684,14 +863,14 @@ export function Company() {
                       })
                     }
                   >
-                    删除口令
+                    {zh ? "删除口令" : "Delete password"}
                   </button>
                 )}
               </div>
               <div className="nvrow">
                 <input
                   type="password"
-                  placeholder="新的独立口令"
+                  placeholder={zh ? "新的独立口令" : "New password"}
                   value={newPass}
                   onChange={(e) => pass(e.target.value)}
                 />
@@ -705,13 +884,17 @@ export function Company() {
                     })
                   }
                 >
-                  保存口令
+                  {zh ? "保存口令" : "Save password"}
                 </button>
               </div>
             </section>
             <section>
-              <h3>一次性临时口令</h3>
-              <p>10 分钟内有效，成功连接后最多使用 60 分钟。</p>
+              <h3>{zh ? "一次性临时口令" : "One-time password"}</h3>
+              <p>
+                {zh
+                  ? "10 分钟内有效，成功连接后最多使用 60 分钟。"
+                  : "Valid for 10 minutes. Sessions last up to 60 minutes."}
+              </p>
               <div className="nvrow">
                 <strong>{code || "•••• ••••"}</strong>
                 <button
@@ -721,15 +904,17 @@ export function Company() {
                     )
                   }
                 >
-                  生成新口令
+                  {zh ? "生成新口令" : "Generate password"}
                 </button>
-                <button onClick={() => show("")}>隐藏</button>
+                <button onClick={() => show("")}>{zh ? "隐藏" : "Hide"}</button>
               </div>
             </section>
             <section>
-              <h3>远程终端</h3>
+              <h3>{zh ? "远程终端" : "Terminal"}</h3>
               <p>
-                启用后，已获授权的对端可以使用当前登录用户的完整命令行权限。
+                {zh
+                  ? "启用后，已获授权的对端可以使用当前登录用户的完整命令行权限。"
+                  : "Enabling this gives authorized peers shell access as the current user."}
               </p>
               <button
                 onClick={() =>
@@ -739,18 +924,85 @@ export function Company() {
                   })
                 }
               >
-                {host?.remoteTerminal ? "关闭终端访问" : "允许终端访问"}
+                {host?.remoteTerminal
+                  ? zh
+                    ? "关闭终端访问"
+                    : "Disable terminal"
+                  : zh
+                    ? "允许终端访问"
+                    : "Enable terminal"}
               </button>
             </section>
           </>
         ) : s?.connecting ? (
-          <section>正在恢复登录与设备状态…</section>
-        ) : !s?.approved ? (
-          <section>设备 {fmt(s?.id ?? "")} 正在等待管理员审批。</section>
+          <section>
+            {zh ? "正在恢复登录与设备状态…" : "Restoring your session…"}
+          </section>
+        ) : !s?.enabled ? (
+          <section>
+            {zh
+              ? "服务不可用，请检查版本与账号状态"
+              : "Check server version and account status"}{" "}
+            · {fmt(s?.id ?? "")}
+          </section>
+        ) : page === 6 ? (
+          <section>
+            {recent().length === 0 ? (
+              <p>{zh ? "暂无最近连接" : "No recent connections"}</p>
+            ) : (
+              <button
+                onClick={() => {
+                  localStorage.removeItem(historyKey);
+                  tab(0);
+                }}
+              >
+                {zh ? "清空记录" : "Clear history"}
+              </button>
+            )}
+            {recent().map((id) => (
+              <div className="nvrow line" key={id}>
+                {peers.find((d) => d.id === id)?.name} {fmt(id)}
+                <button
+                  className="primary"
+                  onClick={() => openDevice(id, false)}
+                >
+                  {zh ? "连接" : "Connect"}
+                </button>
+              </div>
+            ))}
+          </section>
+        ) : page === 0 ? (
+          <>
+            <DeviceGallery
+              key={s.id}
+              devices={s.devices ?? []}
+              self={s.id}
+              code={s.shareCode}
+              shares={s.shares ?? []}
+              busy={busy}
+              onOpen={openDevice}
+              onShare={(op, data) => call(op, data)}
+            />
+            {panel && (
+              <Panel
+                busy={busy}
+                title={(peer?.name ? peer.name + " · " : "") + fmt(target)}
+                close={closePanel}
+              >
+                {msg && (
+                  <div className="notice" role="alert">
+                    {msg}
+                  </div>
+                )}
+                {connect}
+              </Panel>
+            )}
+            {active.length > 0 && rows(active)}
+          </>
         ) : page <= 2 ? (
           <>
             <section>
-              <h3>选择对端设备</h3>
+              <h3>{zh ? "选择对端设备" : "Select device"}</h3>
               <select
                 aria-label="目标电脑"
                 value={target}
@@ -758,21 +1010,32 @@ export function Company() {
                   choose(e.target.value);
                   select("");
                   password("");
-                  confirm(false);
                 }}
               >
-                <option value="">请选择电脑</option>
+                <option value="">
+                  {zh ? "请选择电脑" : "Choose a computer"}
+                </option>
                 {peers.map((d) => (
                   <option value={d.id} key={d.id}>
                     {d.name} · {fmt(d.id)} ·{" "}
-                    {Date.now() / 1000 - d.last_seen < 15 ? "在线" : "离线"}
+                    {Date.now() / 1000 - d.last_seen < 15
+                      ? zh
+                        ? "在线"
+                        : "Online"
+                      : zh
+                        ? "离线"
+                        : "Offline"}
                   </option>
                 ))}
               </select>
             </section>
             {page === 2 ? (
               <section>
-                <h3>向该设备发布本机服务</h3>
+                <h3>
+                  {zh
+                    ? "向该设备发布本机服务"
+                    : "Publish a service to this device"}
+                </h3>
                 <form
                   className="nvrow"
                   onSubmit={(e) => {
@@ -789,7 +1052,11 @@ export function Company() {
                     );
                   }}
                 >
-                  <input name="name" required placeholder="服务名称" />
+                  <input
+                    name="name"
+                    required
+                    placeholder={zh ? "服务名称" : "Name"}
+                  />
                   <select name="protocol">
                     <option value="tcp">TCP</option>
                     <option value="udp">UDP</option>
@@ -800,10 +1067,10 @@ export function Company() {
                     type="number"
                     min="1"
                     max="65535"
-                    placeholder="端口"
+                    placeholder={zh ? "端口" : "Port"}
                   />
                   <button disabled={!peer || busy} className="primary">
-                    发布
+                    {zh ? "发布" : "Publish"}
                   </button>
                 </form>
                 {s.services
@@ -817,7 +1084,7 @@ export function Company() {
                           void act(() => call("unpublish", { id: p.id }))
                         }
                       >
-                        停止共享
+                        {zh ? "停止共享" : "Stop sharing"}
                       </button>
                     </div>
                   ))}
@@ -827,12 +1094,12 @@ export function Company() {
             )}
             {page === 1 && s.saved.length > 0 && (
               <section>
-                <h3>自动恢复规则</h3>
+                <h3>{zh ? "自动恢复规则" : "Auto-resume rules"}</h3>
                 {s.saved.map((r) => (
                   <div className="nvrow" key={r.service + r.entry}>
                     {fmt(r.target)} · {r.entry} · {routeName(r.route)}{" "}
                     <button onClick={() => void act(() => call("forget", r))}>
-                      取消自动恢复
+                      {zh ? "取消自动恢复" : "Disable auto-resume"}
                     </button>
                   </div>
                 ))}
@@ -843,15 +1110,17 @@ export function Company() {
         ) : page === 3 ? (
           <>
             <section>
-              <h3>传输目录</h3>
+              <h3>{zh ? "传输目录" : "Transfer folder"}</h3>
               <div className="nvrow">
                 {s.root}
                 <button onClick={() => void act(() => call("folder"))}>
-                  打开文件夹
+                  {zh ? "打开文件夹" : "Open folder"}
                 </button>
               </div>
               <p>
-                请在远程设备页建立文件下载或上传会话。传输仅限双方的专用目录。
+                {zh
+                  ? "请在远程设备页建立文件下载或上传会话。传输仅限双方的专用目录。"
+                  : "Start a file session from My devices. Only dedicated transfer folders are accessible."}
               </p>
             </section>
             {rows(active.filter((x) => ["files", "upload"].includes(x.kind)))}
@@ -860,10 +1129,10 @@ export function Company() {
                 <h3>{dir}</h3>
                 <div className="nvrow">
                   <button onClick={() => void act(() => browse(fileId, "."))}>
-                    根目录
+                    {zh ? "根目录" : "Root"}
                   </button>
                   <button onClick={() => void act(() => browse(fileId, dir))}>
-                    刷新
+                    {zh ? "刷新" : "Refresh"}
                   </button>
                 </div>
                 {file.kind === "upload" && (
@@ -871,7 +1140,9 @@ export function Company() {
                     <input
                       value={local}
                       onChange={(e) => pick(e.target.value)}
-                      placeholder="本机传输目录中的文件名"
+                      placeholder={
+                        zh ? "本机传输目录中的文件名" : "Local file name"
+                      }
                     />
                     <button
                       disabled={busy || !local}
@@ -890,20 +1161,23 @@ export function Company() {
                         })
                       }
                     >
-                      上传
+                      {zh ? "上传" : "Upload"}
                     </button>
                   </div>
                 )}
                 {items.map((it) => (
                   <div className="nvrow line" key={it.name}>
-                    {it.name} <small>{it.dir ? "文件夹" : gb(it.size)}</small>
+                    {it.name}{" "}
+                    <small>
+                      {it.dir ? (zh ? "文件夹" : "Folder") : gb(it.size)}
+                    </small>
                     {it.dir ? (
                       <button
                         onClick={() =>
                           void act(() => browse(fileId, dir + "/" + it.name))
                         }
                       >
-                        进入
+                        {zh ? "进入" : "Open"}
                       </button>
                     ) : (
                       file.kind === "files" && (
@@ -923,7 +1197,7 @@ export function Company() {
                             })
                           }
                         >
-                          下载
+                          {zh ? "下载" : "Download"}
                         </button>
                       )
                     )}
@@ -935,35 +1209,91 @@ export function Company() {
         ) : (
           <>
             <section>
-              <h3>官网积分 · {points ?? "待查询"}</h3>
-              <p>
-                每 100 MB 消耗 1 积分，未满部分跨月累计。100 GB 折合人民币 20
-                元。
-              </p>
-              <button
-                onClick={() =>
-                  void act(async () =>
-                    balance((await call<{ points: number }>("balance")).points),
-                  )
-                }
-              >
-                更新余额
-              </button>
+              <h3>
+                {title(membership?.plan)}{" "}
+                {membership?.source === "trial"
+                  ? zh
+                    ? " · 试用"
+                    : " · Trial"
+                  : ""}
+              </h3>
+              {membership?.until ? (
+                <p>
+                  {zh ? "有效至" : "Valid until"} {time(membership.until)}
+                </p>
+              ) : null}
+              <div className="nvrow">
+                {s.plans?.map((p) => (
+                  <button
+                    key={p.plan}
+                    disabled={busy}
+                    onClick={() =>
+                      void act(async () => {
+                        showOffer(undefined);
+                        showOffer(
+                          await call<NonNullable<typeof offer>>("quote", {
+                            plan: p.plan,
+                          }),
+                        );
+                      })
+                    }
+                  >
+                    {title(p.plan)} · {price(p.amount_fen)}
+                    {zh ? "/月" : "/month"}
+                  </button>
+                ))}
+              </div>
+              {offer && (
+                <div className="notice">
+                  <b>
+                    {title(offer.plan)} ·{" "}
+                    {offer.upgrade
+                      ? zh
+                        ? "补差升级"
+                        : "Upgrade"
+                      : zh
+                        ? "购买一个月"
+                        : "One month"}{" "}
+                    {price(offer.amount_fen)}
+                  </b>
+                  <p>
+                    {zh
+                      ? "一次性付款，不自动续费"
+                      : "One payment. No auto-renewal."}
+                  </p>
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      void act(async () => {
+                        await call("checkout", offer);
+                        showOffer(undefined);
+                      })
+                    }
+                  >
+                    {zh ? "前往收银台" : "Checkout"}
+                  </button>{" "}
+                  <button onClick={() => showOffer(undefined)}>
+                    {zh ? "取消" : "Cancel"}
+                  </button>
+                </div>
+              )}
             </section>
-            {(
-              [
-                ["个人", used, account?.user_cap ?? 0],
-                ["本机", dev, account?.device_cap ?? 0],
-              ] as const
-            ).map(([k, n, max]) => (
-              <section key={k}>
-                <h3>{k}本月中继用量</h3>
-                {gb(n)} / {gb(max)} <progress value={n} max={max || 1} />
-                {max > 0 && n / max >= 0.8 && (
-                  <p>已使用 {Math.floor((n / max) * 100)}% 的额度</p>
-                )}
-              </section>
-            ))}
+            <section>
+              <h3>{zh ? "我的订单" : "Orders"}</h3>
+              {s.orders?.length
+                ? s.orders.map((o) => (
+                    <div className="nvrow line" key={o.id}>
+                      {time(o.created)} · {title(o.plan)} ·{" "}
+                      {price(o.amount_fen)} · {o.state} <small>{o.id}</small>
+                    </div>
+                  ))
+                : "—"}
+            </section>
+            <section>
+              <h3>{zh ? "本月中继用量" : "Monthly relay usage"}</h3>
+              {zh ? "账号" : "Account"} {gb(used)}　
+              {zh ? (zh ? "本机" : "Local") : "This device"} {gb(dev)}
+            </section>
             {rows(s.sessions ?? [])}
           </>
         )}

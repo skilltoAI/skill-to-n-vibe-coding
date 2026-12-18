@@ -6,11 +6,11 @@
 
 首次升级请在两端重新登录。Windows 安装包未签名，macOS 安装包未经 Apple 公证。请核对下方验证记录中的 SHA-256。
 
-基于 Airhand v0.4.7 的 Windows 和 macOS 企业互联试验版，提供远程桌面、远程终端、文件传输及双向 TCP/UDP 端口映射。P2P 与授权中继按业务独立选择。
+基于 Airhand v0.4.7 的 Windows 和 macOS 个人远控 V2，提供远程桌面、远程终端、文件传输及双向 TCP/UDP 端口映射。P2P 与授权中继按业务独立选择。
 
 [构建、部署与联调说明](docs/skillto-n-vibe.md) · [验证记录与校验值](docs/verification.md) · [桌面客户端](apps/desktop) · [管理后台](apps/admin) · [控制及中继服务](services/control) · [网络引擎](crates/network)
 
-当前版本用于隔离联调，尚未通过跨国实测及真实积分验收。Airhand 衍生代码保留上游 [MIT 许可](third_party/airhand/LICENSE)。以下为历史 Go 对照原型，不能替代企业授权通道。
+当前版本用于隔离联调，尚未通过跨国实测及实付验收。Airhand 衍生代码保留上游 [MIT 许可](third_party/airhand/LICENSE)。以下为历史 Go 对照原型，不能替代账号授权通道。
 
 ## 自建 TCP 端口映射
 
@@ -22,7 +22,7 @@
 
 每条本地 TCP 连接对应一条双向 libp2p 流。默认模式先建立可用连接，打洞成功后新流可走直连。每条流使用建立时的路径。强制中继模式适合实测两地运营商线路。
 
-在浏览器打开 [企业网络离线演示](company-network-demo.html)，可以用模拟数据查看线路、端口映射和角色权限。页面独立运行。
+在浏览器打开 [历史离线演示](company-network-demo.html)，可以用模拟数据查看线路、端口映射和角色权限。页面独立运行。
 
 Airhand v0.4.7 的客户端及共享依赖源码位于 [third_party/airhand](third_party/airhand)。关于自建中继和 Mac 客户端打包，请参阅 [macOS 构建说明](docs/airhand-macos.md)。
 

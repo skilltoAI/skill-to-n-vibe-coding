@@ -217,7 +217,7 @@ async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
     attach(t, ch, generation).await?;
     Ok(())
 }
-async fn launch(a: Auth, r: Request, pwd: String) -> Result<V> {
+async fn launch(a: Auth, r: Request, pwd: String, quick: bool) -> Result<V> {
     ensure!(r.resume || !pwd.is_empty(), "请输入目标设备口令");
     let generation = CLIENT.lock().unwrap().generation;
     let t: Ticket = serde_json::from_value(a.call("start", &serde_json::to_value(r)?).await?)?;
@@ -226,7 +226,7 @@ async fn launch(a: Auth, r: Request, pwd: String) -> Result<V> {
     } else {
         pwd
     };
-    let cache = if t.request.temporary || t.request.resume {
+    let cache = if quick || t.request.temporary || t.request.resume {
         None
     } else {
         Some(peer_key(&a, &t.request.target, &t.request.kind)?)
@@ -383,7 +383,9 @@ async fn poll(app: AppHandle, mut a: Auth) {
         {
             break;
         }
-        let res = a.call("status", &json!({})).await;
+        let res = a
+            .call("status", &json!({"platform":std::env::consts::OS}))
+            .await;
         if CLIENT
             .lock()
             .unwrap()
@@ -397,14 +399,14 @@ async fn poll(app: AppHandle, mut a: Auth) {
             last = now();
             let tickets: Vec<Ticket> =
                 serde_json::from_value(status["tickets"].take()).unwrap_or_default();
-            let approved = status["approved"] == true;
+            let enabled = status["enabled"] == true;
             {
                 let mut c = CLIENT.lock().unwrap();
                 if c.offline {
                     c.error.clear();
                     c.offline = false;
                 }
-                if approved && status["cert"].is_string() && status["relay"].is_string() {
+                if enabled && status["cert"].is_string() && status["relay"].is_string() {
                     a.session["cert"] = status["cert"].take();
                     a.session["relay"] = status["relay"].take();
                     c.auth = Some(a.clone());
@@ -426,8 +428,10 @@ async fn poll(app: AppHandle, mut a: Auth) {
                     }
                 });
             }
-            if approved {
+            if enabled {
                 for item in mappings().unwrap_or_default() {
+                    let plan=CLIENT.lock().unwrap().snapshot["membership"]["plan"].as_str().unwrap_or("").to_owned();
+                    if plan!="relay" && !(plan=="direct" && item.route=="direct"){ continue; }
                     let key = serde_json::to_string(&item).unwrap();
                     let retry = {
                         let mut c = CLIENT.lock().unwrap();
@@ -449,7 +453,7 @@ async fn poll(app: AppHandle, mut a: Auth) {
                     if retry && item.resume && item.remember {
                         let a = a.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = launch(a, item, String::new()).await {
+                            if let Err(e) = launch(a, item, String::new(), false).await {
                                 CLIENT.lock().unwrap().error = e.to_string();
                             }
                         });
@@ -551,6 +555,15 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
             tokio::spawn(poll(app, a));
             Ok(json!({}))
         }
+        "share" | "unshare" | "rename" | "quote" => auth()?.call(op, &data).await,
+        "checkout" => {
+            let response=auth()?.call("checkout",&data).await?;
+            let raw=field(&response,"checkout_url")?;
+            let url=tauri::Url::parse(raw)?;
+            ensure!(url.scheme()=="https" && matches!(url.host_str(),Some("www.skillto.ai"|"skillto.ai"|"checkout.stripe.com"|"www.creem.io"|"creem.io")));
+            open::that(url.as_str())?;
+            Ok(json!({}))
+        }
         "mappingDesktop" => {
             let key =
                 mapping_desktop_key(&auth()?, field(&data, "target")?, field(&data, "kind")?)?;
@@ -613,6 +626,14 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
                 credential_allows(&r.credential, &r.kind),
                 "该口令类型无此权限"
             );
+            let quick = data["quick"] == true;
+            if quick {
+                ensure!(
+                    matches!(r.kind.as_str(), "desktop" | "terminal" | "files" | "upload")
+                        && !r.remember
+                );
+                field(&data, "password")?;
+            }
             let pwd = match field(&data, "password") {
                 Ok(p) => p.into(),
                 Err(_) if !r.temporary => {
@@ -632,7 +653,7 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
                 }
                 _ => bail!("请输入临时口令"),
             };
-            launch(a, r, pwd).await
+            launch(a, r, pwd, quick).await
         }
         "forget" => {
             remember(&serde_json::from_value(data)?, true)?;
@@ -669,7 +690,7 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
             }
             a.call("logout", &data).await
         }
-        "balance" | "publish" | "unpublish" | "stop" => auth()?.call(op, &data).await,
+        "publish" | "unpublish" | "stop" => auth()?.call(op, &data).await,
         _ => bail!("不支持的操作"),
     }
 }

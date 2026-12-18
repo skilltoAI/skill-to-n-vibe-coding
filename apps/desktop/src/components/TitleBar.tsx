@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../lib/api";
 import { closeTab, fmtCode } from "../lib/actions";
-import { useT } from "../lib/i18n";
+import { setLang, useLang, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
 import {
@@ -30,6 +30,7 @@ import {
   IconGrid,
   IconPlus,
   IconSettings,
+  IconGlobe,
   IconTerminal,
   IconAppWindow,
   IconExtension,
@@ -49,6 +50,7 @@ export function TitleBar() {
       <div className="title-actions">
         <ControlledIndicator />
         <ServerIndicator />
+        <LanguageButton />
         <SettingsButton />
       </div>
       {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}
@@ -314,6 +316,30 @@ function ServerIndicator() {
 }
 
 /** 设置：再点一次回到原来的页面。找到了新版本时齿轮上有个小点 */
+function LanguageButton() {
+  const home = useStore((s) => s.view === "home");
+  const lang = useLang();
+  if (!home) return null;
+  const next = lang === "zh" ? "en" : "zh";
+  const hint = next === "en" ? "切换到英文 · Switch to English" : "Switch to Chinese · 切换到中文";
+  return (
+    <button
+      type="button"
+      className="title-btn"
+      title={hint}
+      aria-label={hint}
+      onMouseDown={keepFocus}
+      onClick={() => {
+        setLang(next);
+        void api.setLanguage(next);
+      }}
+    >
+      <IconGlobe size={18} />
+      <span className="settings-label" lang={next}>{next === "en" ? "EN" : "中文"}</span>
+    </button>
+  );
+}
+
 function SettingsButton() {
   const t = useT();
   const on = useStore((s) => s.view === "settings");

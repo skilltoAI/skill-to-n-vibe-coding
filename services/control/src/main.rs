@@ -1,5 +1,5 @@
+mod membership;
 mod relay;
-mod wallet;
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json, Router,
@@ -32,7 +32,7 @@ struct Live {
     started: bool,
     stop: watch::Sender<bool>,
     until: u64,
-    allocation: Option<wallet::Allocation>,
+    allocation: Option<membership::Usage>,
 }
 struct Db {
     sql: Connection,
@@ -85,7 +85,7 @@ fn rows(c: &Connection, q: &str, args: impl rusqlite::Params) -> Result<V> {
 impl Db {
     fn new(sql: Connection, admin: String, cert: String, addr: String) -> Result<Self> {
         let version: i64 = sql.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!((0..=3).contains(&version), "unsupported database version");
+        ensure!((0..=5).contains(&version), "unsupported database version");
         if version == 0 {
             sql.execute_batch(include_str!("../../../migrations/001.sql"))?;
         }
@@ -95,6 +95,12 @@ impl Db {
         if version < 3 {
             sql.execute_batch(include_str!("../../../migrations/003.sql"))?;
         }
+        if version < 4 {
+            sql.execute_batch(include_str!("../../../migrations/004.sql"))?;
+        }
+        if version < 5 {
+            sql.execute_batch(include_str!("../../../migrations/005.sql"))?;
+        }
         sql.execute("DELETE FROM device_logins WHERE expires<=unixepoch()", [])?;
         let auth = sql.prepare("SELECT digest,device,l.sub,expires FROM device_logins l JOIN devices d ON d.id=l.device AND d.sub=l.sub JOIN users u ON u.sub=l.sub WHERE NOT EXISTS(SELECT 1 FROM login_denials WHERE (scope='user' AND subject=l.sub) OR (scope='device' AND subject=l.device))")?
             .query_map([], |r| Ok((r.get(0)?, Login {device:r.get(1)?,sub:r.get(2)?,expires:r.get::<_,i64>(3)? as u64})))?
@@ -103,18 +109,6 @@ impl Db {
             "UPDATE sessions SET ended=unixepoch(),reason='restart' WHERE ended IS NULL",
             [],
         )?;
-        {
-            let tx = sql.unchecked_transaction()?;
-            tx.execute(
-                "UPDATE holds SET state='unknown' WHERE state='creating'",
-                [],
-            )?;
-            let active = rows(&tx, "SELECT id FROM holds WHERE state='active'", [])?;
-            for h in active.as_array().unwrap() {
-                wallet::finalize(&tx, field(h, "id")?)?;
-            }
-            tx.commit()?;
-        }
         Ok(Self {
             sql,
             admin,
@@ -125,13 +119,14 @@ impl Db {
             live: HashMap::new(),
         })
     }
-    fn policy(&self, id: &str) -> Result<(String, u32, u64, u64)> {
-        Ok(self.sql.query_row("SELECT u.sub,u.policy & d.policy,u.cap,d.cap FROM devices d JOIN users u USING(sub) WHERE d.id=? AND u.enabled=1 AND d.approved=1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get::<_,i64>(2)? as u64,r.get::<_,i64>(3)? as u64)))?)
+    fn policy(&self, id: &str) -> Result<(String, u32)> {
+        Ok(self.sql.query_row("SELECT u.sub,u.policy & d.policy FROM devices d JOIN users u USING(sub) WHERE d.id=? AND u.enabled=1 AND d.enabled=1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?)
     }
     fn validate(&self, src: &str, r: &Request) -> Result<Option<Service>> {
         ensure!(src != r.target);
-        let (_, a, _, _) = self.policy(src)?;
-        let (_, b, _, _) = self.policy(&r.target)?;
+        let (sub, a) = self.policy(src)?;
+        membership::allows(&self.sql, &sub, &r.route)?;
+        let (_, b) = self.policy(&r.target)?;
         r.check(a, b)?;
         if let Some(id) = &r.service {
             let (owner, grantee) = if r.kind == "forward" {
@@ -160,7 +155,6 @@ impl Db {
     }
     fn sweep(&mut self) -> Result<()> {
         let ts = now();
-        let month = wallet::month(&self.sql)?;
         self.challenges.retain(|_, v| *v > ts);
         self.auth.retain(|_, v| v.expires > ts);
         let ids = self
@@ -168,7 +162,6 @@ impl Db {
             .iter()
             .filter(|(_, l)| {
                 l.until <= ts
-                    || l.allocation.as_ref().is_some_and(|a| a.month != month)
                     || self.validate(&l.a.src, &l.a.request).is_err()
                     || [&l.a.src, &l.a.request.target]
                         .iter()
@@ -191,7 +184,7 @@ impl Db {
         verify(key, challenge, field(v, "signature")?)?;
         let dev = field(v, "name")?;
         let tx = self.sql.transaction()?;
-        tx.execute("INSERT INTO users(sub,name) VALUES(?,?) ON CONFLICT(sub) DO UPDATE SET name=excluded.name",(sub,name))?;
+        membership::register(&tx, sub, name)?;
         let id = match tx
             .query_row(
                 "SELECT id,sub FROM devices WHERE public_key=?",
@@ -207,7 +200,7 @@ impl Db {
             None => {
                 let id = rand::random_range(100000000..1000000000).to_string();
                 tx.execute(
-                    "INSERT INTO devices(id,sub,public_key,name) VALUES(?,?,?,?)",
+                    "INSERT INTO devices(id,sub,public_key,name,enabled,policy) VALUES(?,?,?,?,1,4095)",
                     (&id, sub, key, dev),
                 )?;
                 id
@@ -243,37 +236,40 @@ impl Db {
         match op {
             "overview" => {
                 return Ok(json!({
- "users":rows(c,"SELECT * FROM users",[])?,
- "devices":rows(c,"SELECT id,sub,name,approved,policy,cap,last_seen FROM devices",[])?,
+ "users":rows(c,"SELECT sub,name,enabled,policy FROM users",[])?,
+ "devices":rows(c,"SELECT id,sub,name,enabled,policy,last_seen FROM devices",[])?,
  "services":rows(c,"SELECT * FROM services WHERE active=1",[])?,
  "sessions":rows(c,"SELECT * FROM sessions ORDER BY started DESC LIMIT 500",[])?,
  "traffic":rows(c,"SELECT month,sub,device,kind,target,business,bytes FROM traffic LEFT JOIN business_types USING(business) ORDER BY month DESC LIMIT 1000",[])?,
  "totals":rows(c,"SELECT sub,kind,sum(bytes) AS bytes FROM traffic LEFT JOIN business_types USING(business) WHERE month=strftime('%Y-%m','now','+8 hours') GROUP BY sub,kind ORDER BY sub,kind",[])?,
- "holds":rows(c,"SELECT id,sub,points,bytes,used,state,created FROM holds ORDER BY created DESC LIMIT 500",[])?,
+ "orders":rows(c,"SELECT * FROM orders WHERE state!='quote' ORDER BY created DESC LIMIT 500",[])?,
+ "periods":rows(c,"SELECT * FROM periods ORDER BY id DESC LIMIT 500",[])?,
  "audit":rows(c,"SELECT * FROM audit ORDER BY id DESC LIMIT 500",[])?}));
+            }
+            "grant" => {
+                let sub = field(v, "id")?;
+                let months = num(v, "months")?;
+                ensure!((1..=120).contains(&months));
+                let tx = c.unchecked_transaction()?;
+                membership::grant(&tx, sub, field(v, "plan")?, months, "gift")?;
+                tx.commit()?;
             }
             "policy" => {
                 let id = field(v, "id")?;
                 let enabled = v["enabled"].as_bool().context("enabled")?;
                 let p = num(v, "policy")?;
                 ensure!(p <= ALL as u64);
-                let cap = num(v, "cap")?;
+
                 let scope = field(v, "type")?;
                 let tx = c.unchecked_transaction()?;
                 let n = match scope {
                     "user" => c.execute(
-                        "UPDATE users SET enabled=?,policy=?,cap=?,department=? WHERE sub=?",
-                        params![
-                            enabled,
-                            p as i64,
-                            cap as i64,
-                            v["department"].as_str().unwrap_or(""),
-                            id
-                        ],
+                        "UPDATE users SET enabled=?,policy=? WHERE sub=?",
+                        params![enabled, p as i64, id],
                     )?,
-                    "device" => c.execute(
-                        "UPDATE devices SET approved=?,policy=?,cap=? WHERE id=?",
-                        params![enabled, p as i64, cap as i64, id],
+                    "device" => tx.execute(
+                        "UPDATE devices SET enabled=?,policy=? WHERE id=?",
+                        params![enabled, p as i64, id],
                     )?,
                     _ => bail!("bad type"),
                 };
@@ -299,23 +295,6 @@ impl Db {
                     )?;
                 }
                 tx.commit()?;
-                // A smaller administrative cap must also invalidate any outstanding reservation.
-                let affected = self
-                    .live
-                    .iter()
-                    .filter_map(|(sid, l)| {
-                        let a = l.allocation.as_ref()?;
-                        if (scope == "user" && a.sub == id) || (scope == "device" && a.device == id)
-                        {
-                            Some(sid.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                for sid in affected {
-                    self.stop(&sid, "quota changed")?;
-                }
                 if deny_login {
                     self.auth.retain(|_, u| {
                         if scope == "user" {
@@ -369,9 +348,35 @@ impl Db {
             ensure!(c.query_row("SELECT EXISTS(SELECT 1 FROM devices d JOIN users u USING(sub) WHERE d.id=? AND u.sub=?)",(id,&user.sub), |r| r.get::<_,bool>(0))?, "expired");
             let p = self.policy(id).map(|t| t.1).unwrap_or(0);
             if p & LOGIN == 0 {
-                return Ok(json!({"approved":false,"id":id}));
+                return Ok(json!({"enabled":false,"id":id}));
             }
-            c.execute("UPDATE devices SET last_seen=unixepoch() WHERE id=?", [id])?;
+            let platform = match v["platform"].as_str() {
+                Some("windows") => "windows",
+                Some("macos") => "macos",
+                _ => "unknown",
+            };
+            c.execute(
+                "UPDATE devices SET last_seen=unixepoch(),platform=? WHERE id=?",
+                (platform, id),
+            )?;
+            let code = c
+                .query_row(
+                    "SELECT code FROM account_share_codes WHERE sub=?",
+                    [&user.sub],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?;
+            let code = match code {
+                Some(code) => code,
+                None => {
+                    let code = nonce()[..20].to_uppercase();
+                    c.execute(
+                        "INSERT INTO account_share_codes(sub,code) VALUES(?,?)",
+                        (&user.sub, &code),
+                    )?;
+                    code
+                }
+            };
             let tickets: Vec<_> = self
                 .live
                 .values()
@@ -385,17 +390,75 @@ impl Db {
                 .map(|l| l.a.id.clone())
                 .collect();
             return Ok(
-                json!({"approved":true,"cert":self.cert,"relay":self.addr,"id":id,"policy":p,"tickets":tickets,"active":active,
- "devices":rows(c,"SELECT id,d.name,last_seen FROM devices d JOIN users u USING(sub) WHERE approved AND enabled AND (d.policy & u.policy & 1) != 0",[])?,
+                json!({"enabled":true,"cert":self.cert,"relay":self.addr,"id":id,"policy":p,"tickets":tickets,"active":active,
+ "shareCode":code,
+ "shares":rows(c,"SELECT s.device,u.name,s.created,s.grant_id AS grantId FROM device_shares s JOIN devices d ON d.id=s.device JOIN users u ON u.sub=s.recipient WHERE d.sub=?", [&user.sub])?,
+ "devices":rows(c,"SELECT d.id,d.name,d.last_seen,d.platform,d.sub=?1 AS mine FROM devices d JOIN users u USING(sub)
+ WHERE d.enabled AND u.enabled AND (d.policy & u.policy & 1) != 0
+ AND (d.sub=?1 OR EXISTS(SELECT 1 FROM device_shares s WHERE s.device=d.id AND s.recipient=?1)) ORDER BY d.name,d.id",[&user.sub])?,
  "services":rows(c,"SELECT * FROM services WHERE active AND (owner=? OR grantee=?)",(id,id))?,
  "traffic":rows(c,"SELECT * FROM traffic WHERE sub=? ORDER BY month DESC LIMIT 200",[&user.sub])?,
- "account":rows(c,"SELECT u.cap AS user_cap,d.cap AS device_cap,tail FROM users u JOIN devices d USING(sub) WHERE d.id=?",[id])?,
+ "membership":membership::current(c,&user.sub)?, "plans":membership::plans(),
+ "orders":rows(c,"SELECT id,plan,state,amount_fen,created FROM orders WHERE sub=? AND state!='quote' ORDER BY created DESC LIMIT 100",[&user.sub])?,
  "sessions":rows(c,"SELECT * FROM sessions WHERE src=? OR dst=? ORDER BY started DESC LIMIT 60",(id,id))?}),
             );
         }
-        let (_, p, _, _) = self.policy(id)?;
+        let (_, p) = self.policy(id)?;
         ensure!(p & LOGIN != 0);
         match op {
+            "rename" => {
+                let name = field(v, "name")?.trim();
+                ensure!(
+                    (1..=48).contains(&name.chars().count()) && !name.chars().any(char::is_control)
+                );
+                let dev = field(v, "device")?;
+                ensure!(
+                    c.execute(
+                        "UPDATE devices SET name=? WHERE id=? AND sub=?",
+                        (name, dev, &user.sub)
+                    )? == 1
+                );
+                audit(c, &user.sub, "rename", dev)?;
+                return Ok(json!({"ok":true}));
+            }
+            "quote" => return membership::quote(c, &user.sub, field(v, "plan")?),
+            "share" => {
+                let device = field(v, "device")?;
+                let code = field(v, "code")?.trim().to_ascii_uppercase();
+                let tx = c.unchecked_transaction()?;
+                let changed=tx.execute("INSERT OR IGNORE INTO device_shares(device,recipient)
+                    SELECT d.id,a.sub FROM devices d JOIN account_share_codes a ON a.code=? JOIN users u ON a.sub=u.sub
+                    WHERE d.id=? AND d.sub=? AND d.enabled AND u.enabled AND a.sub<>d.sub",
+                    (&code,device,&user.sub))?;
+                ensure!(changed == 1, "invalid_share");
+                audit(&tx, id, "share", device)?;
+                tx.commit()?;
+                Ok(json!({}))
+            }
+            "unshare" => {
+                let device = field(v, "device")?;
+                let tx = c.unchecked_transaction()?;
+                let recipient:String=tx.query_row("DELETE FROM device_shares WHERE grant_id=? AND device=? AND EXISTS(SELECT 1 FROM devices WHERE id=? AND sub=?) RETURNING recipient",
+                    (num(v,"grantId")? as i64,device,device,&user.sub),|r|r.get(0))?;
+                audit(&tx, id, "unshare", device)?;
+                tx.commit()?;
+                let affected = self
+                    .live
+                    .iter()
+                    .filter(|(_, l)| {
+                        l.a.request.target == device
+                            && self
+                                .auth
+                                .values()
+                                .any(|a| a.device == l.a.src && a.sub == recipient)
+                    })
+                    .map(|(sid, _)| sid.clone())
+                    .collect::<Vec<_>>();
+                for sid in affected {
+                    self.stop(&sid, "unshared")?;
+                }
+                Ok(json!({}))
+            }
             "publish" => {
                 ensure!(p & PUBLISH != 0);
                 let proto = field(v, "protocol")?;
@@ -511,14 +574,14 @@ fn api(db: Shared, op: String, token: String, v: V) -> Result<V> {
         let mut d = db.lock().unwrap();
         return d.register(sub, u["username"].as_str().unwrap_or(sub), &v);
     }
-    if op == "balance" {
+    if op == "checkout" {
         let user = {
             let d = db.lock().unwrap();
             let user = d.auth.get(&hash(&token)).context("login")?;
             ensure!(user.expires > now() && d.policy(&user.device)?.1 & LOGIN != 0);
             user.sub.clone()
         };
-        return Ok(json!({"points":wallet::balance(&user)?}));
+        return membership::checkout(&db, &user, &v);
     }
     db.lock().unwrap().call(&token, &op, &v)
 }
@@ -579,7 +642,7 @@ async fn main() -> Result<()> {
     let state = db.clone();
     std::thread::spawn(move || {
         loop {
-            if wallet::reconcile(&state).is_err() {
+            if membership::reconcile(&state).is_err() {
                 eprintln!("settlement pending");
             }
             std::thread::sleep(std::time::Duration::from_secs(1));

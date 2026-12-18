@@ -33,7 +33,7 @@ async fn login(base: &str, issuer: &str, key: u8) -> Result<Value> {
 }
 
 #[tokio::test]
-async fn desktop_sso_and_device_approval() -> Result<()> {
+async fn desktop_sso_and_automatic_registration() -> Result<()> {
     let mut provider = Guard(
         Command::new("node")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/issuer.mjs"))
@@ -68,8 +68,8 @@ async fn desktop_sso_and_device_approval() -> Result<()> {
     let device = login(&base, issuer, 1).await?;
     let token = device["token"].as_str().unwrap();
     assert_eq!(
-        post(&base, "status", token, &json!({})).await?["approved"],
-        false
+        post(&base, "status", token, &json!({})).await?["enabled"],
+        true
     );
     for (scope, id) in [
         ("user", json!("test-subject")),
@@ -79,12 +79,12 @@ async fn desktop_sso_and_device_approval() -> Result<()> {
             &base,
             "admin-policy",
             &admin,
-            &json!({"type":scope,"id":id,"enabled":true,"policy":LOGIN|DIRECT,"cap":0}),
+            &json!({"type":scope,"id":id,"enabled":true,"policy":LOGIN|DIRECT}),
         )
         .await?;
     }
     assert_eq!(
-        post(&base, "status", token, &json!({})).await?["approved"],
+        post(&base, "status", token, &json!({})).await?["enabled"],
         true
     );
     assert_eq!(login(&base, issuer, 1).await?["id"], device["id"]);
@@ -97,14 +97,14 @@ async fn desktop_sso_and_device_approval() -> Result<()> {
             second["token"].as_str().unwrap(),
             &json!({})
         )
-        .await?["approved"],
-        false
+        .await?["enabled"],
+        true
     );
     post(
         &base,
         "admin-policy",
         &admin,
-        &json!({"type":"device","id":device["id"],"enabled":true,"policy":DIRECT,"cap":0}),
+        &json!({"type":"device","id":device["id"],"enabled":true,"policy":DIRECT}),
     )
     .await?;
     assert!(post(&base, "status", token, &json!({})).await.is_err());
@@ -120,7 +120,7 @@ async fn desktop_sso_and_device_approval() -> Result<()> {
         &base,
         "admin-policy",
         &admin,
-        &json!({"type":"user","id":"test-subject","enabled":false,"policy":LOGIN,"cap":0}),
+        &json!({"type":"user","id":"test-subject","enabled":false,"policy":LOGIN}),
     )
     .await?;
     assert!(

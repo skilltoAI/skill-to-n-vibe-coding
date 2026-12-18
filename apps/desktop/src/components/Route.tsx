@@ -55,7 +55,7 @@ export function RouteIndicator({ route, direct, target, popout = false }: {
   const server="server" in target?target.server:null;
   if(typeof server==="string"){
     const outer=sessionStorage.getItem("snv.route."+server);
-    if(outer)return <span className="route-button">{outer==="relay"?"高速中继 · 计费中":"P2P 直连"}</span>
+    if(outer)return <span className="route-button">{outer==="relay"?"高速中继":"P2P 直连"}</span>
   }
   const Icon = direct ? IconLink : IconServer;
   const label = t(direct ? "session.direct" : "session.relayed");

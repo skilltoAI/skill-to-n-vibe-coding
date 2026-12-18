@@ -20,7 +20,7 @@ fn setup() -> Shared {
                 (sub, sub),
             )
             .unwrap();
-        d.sql.execute("INSERT INTO devices(id,sub,public_key,name,approved,policy,cap) VALUES(?,?,?,?,1,4095,2000000000)",(id,sub,sub,sub)).unwrap();
+        d.sql.execute("INSERT INTO devices(id,sub,public_key,name,enabled,policy,cap) VALUES(?,?,?,?,1,4095,2000000000)",(id,sub,sub,sub)).unwrap();
         d.auth.insert(
             hash(sub),
             Login {
@@ -30,6 +30,7 @@ fn setup() -> Shared {
             },
         );
     }
+    membership::grant(&d.sql, "a", "relay", 1, "gift").unwrap();
     Arc::new(Mutex::new(d))
 }
 fn tickets(
@@ -65,91 +66,8 @@ fn deny() {
     assert!(!db.live.contains_key(res["id"].as_str().unwrap()));
     assert!(db.call("a", "start", &req).is_err());
 }
-#[test]
-fn recover_once_after_restart() {
-    let tmp = tempfile::tempdir().unwrap();
-    let file = tmp.path().join("restore.sqlite");
-    let open = || {
-        Db::new(
-            Connection::open(&file).unwrap(),
-            hash("admin"),
-            String::new(),
-            String::new(),
-        )
-        .unwrap()
-    };
-    {
-        let db = open();
-        db.sql
-            .execute_batch(
-                "INSERT INTO users(sub,name,tail) VALUES('u','user',50000001);
-            INSERT INTO holds(id,sub,points,state,bytes) VALUES('first','u',1,'active',49999999);
-            INSERT INTO holds(id,sub,points,state) VALUES('second','u',1,'creating');",
-            )
-            .unwrap();
-    }
-    for _ in 0..2 {
-        let db = open();
-        let r=db.sql.query_row("SELECT used,tail FROM holds JOIN users USING(sub) WHERE id='first' AND state='settle'",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).unwrap();
-        assert_eq!(r, (1, 0));
-        assert_eq!(
-            db.sql
-                .query_row("SELECT state FROM holds WHERE id='second'", [], |r| r
-                    .get::<_, String>(0))
-                .unwrap(),
-            "unknown"
-        );
-    }
-}
-#[test]
-fn billing() {
-    let db = setup();
-    let d = db.lock().unwrap();
-    for (i, n) in [35_000_000i64, 64_999_999, 1, 100_000_000_000]
-        .into_iter()
-        .enumerate()
-    {
-        let id = i.to_string();
-        d.sql
-            .execute(
-                "INSERT INTO holds(id,sub,points,state,bytes) VALUES(?,'a',1000,'active',?)",
-                (&id, n),
-            )
-            .unwrap();
-        wallet::finalize(&d.sql, &id).unwrap();
-        let used: i64 = d
-            .sql
-            .query_row("SELECT sum(used) FROM holds", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(used, [0, 0, 1, 1001][i]);
-    }
-}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_quic() {
-    // Local isolated platform records reservations. No outbound requests.
-    let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", http.local_addr().unwrap());
-    let app = Router::new()
-        .route(
-            "/balance",
-            get(|| async { Json(json!({"success":true,"data":{"available_points":10}})) }),
-        )
-        .route(
-            "/reservations",
-            post(|Json(v): Json<V>| async move {
-                Json(json!({"success":true,"data":{"points":v["points"],"reservation_id":v["idempotency_key"]}}))
-            }),
-        )
-        .route("/settlements",post(|Json(v):Json<V>|async move{
-            assert_eq!(v["idempotency_key"],format!("s-{}",v["reservation_id"].as_str().unwrap()));
-            Json(json!({"success":true,"data":{"reservation_id":v["reservation_id"],"points":v["points"]}}))
-        }))
-        .route("/releases",post(|Json(v):Json<V>|async move{
-            assert_eq!(v["idempotency_key"],format!("r-{}",v["reservation_id"].as_str().unwrap()));
-            Json(json!({"success":true,"data":{"reservation_id":v["reservation_id"]}}))
-        }));
-    tokio::spawn(async move { axum::serve(http, app).await.unwrap() });
-    wallet::test_platform(url);
     let db = setup();
     let (ep, cert) = link::endpoint("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = ep.local_addr().unwrap();
@@ -330,64 +248,7 @@ async fn real_quic() {
         assert_eq!(desktops[0]["sub"], "a");
         assert!(desktops[0]["bytes"].as_u64().unwrap() >= 1285);
     }
-    // Both devices of the same user race for one shared quota. Exactly one fits.
-    let db = setup();
-    let (first, _) = tickets(&db, "relay", false, "tcp", 8080, 18080);
-    let (second, _) = tickets(&db, "relay", false, "tcp", 8081, 18081);
-    {
-        let mut d = db.lock().unwrap();
-        d.sql.execute_batch("UPDATE users SET cap=100000000 WHERE sub='a';
-        INSERT INTO devices(id,sub,public_key,name,approved,policy,cap) VALUES('100000003','a','third','third',1,4095,100000000);").unwrap();
-        d.live.get_mut(&second.id).unwrap().a.src = "100000003".into();
-    }
-    let handles = [first.id, second.id].map(|sid| {
-        let d = db.clone();
-        tokio::task::spawn_blocking(move || wallet::allocate(&d, &sid))
-    });
-    let mut success = 0;
-    for h in handles {
-        success += h.await.unwrap().is_ok() as u8;
-    }
-    assert_eq!(success, 1);
-    {
-        let mut d = db.lock().unwrap();
-        let id = d
-            .live
-            .iter()
-            .find(|(_, l)| l.allocation.is_some())
-            .unwrap()
-            .0
-            .clone();
-        let a = d.live.get_mut(&id).unwrap().allocation.as_mut().unwrap();
-        assert_eq!(a.total, UNIT);
-        a.sent = UNIT;
-        d.stop(&id, "complete").unwrap();
-    }
-    tokio::task::spawn_blocking(move || {
-        for _ in 0..3 {
-            wallet::reconcile(&db).unwrap();
-        }
-        let d = db.lock().unwrap();
-        assert_eq!(
-            d.sql
-                .query_row("SELECT count(*) FROM holds WHERE state='done'", [], |r| r
-                    .get::<_, i64>(
-                    0
-                ))
-                .unwrap(),
-            2
-        );
-        assert_eq!(
-            d.sql
-                .query_row("SELECT sum(used) FROM holds", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-    })
-    .await
-    .unwrap();
 }
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn encrypted_resume() {
     use network::transfer::{Files, root};
@@ -498,4 +359,104 @@ fn restart_and_logout() {
     reboot.call("saved", "logout", &json!({})).unwrap();
     let mut reboot = Db::new(reboot.sql, String::new(), String::new(), String::new()).unwrap();
     assert!(reboot.call("saved", "status", &json!({})).is_err());
+}
+
+#[test]
+fn personal_device_art_and_account_sharing() {
+    let d = setup();
+    let mut db = d.lock().unwrap();
+    let a = db
+        .call("a", "status", &json!({"platform":"windows"}))
+        .unwrap();
+    assert_eq!(a["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(a["devices"][0]["platform"], "windows");
+    let b = db
+        .call("b", "status", &json!({"platform":"macos"}))
+        .unwrap();
+    assert_eq!(b["devices"][0]["platform"], "macos");
+    let add = json!({"device":"100000002","code":a["shareCode"]});
+    assert!(db.call("a", "share", &add).is_err());
+    db.call("b", "share", &add).unwrap();
+    let a = db
+        .call("a", "status", &json!({"platform":"other"}))
+        .unwrap();
+    assert_eq!(a["devices"][0]["platform"], "unknown");
+    assert_eq!(a["devices"][1]["platform"], "macos");
+    assert_eq!(a["devices"][1]["mine"], 0);
+    let b = db.call("b", "status", &json!({})).unwrap();
+    let remove = &b["shares"][0];
+    assert!(db.call("a", "unshare", remove).is_err());
+    db.call("b", "unshare", remove).unwrap();
+    assert_eq!(
+        db.call("a", "status", &json!({})).unwrap()["devices"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn legacy_devices_have_neutral_art_until_heartbeat() {
+    let c = Connection::open_in_memory().unwrap();
+    for migration in [
+        include_str!("../../../migrations/001.sql"),
+        include_str!("../../../migrations/002.sql"),
+        include_str!("../../../migrations/003.sql"),
+    ] {
+        c.execute_batch(migration).unwrap();
+    }
+    c.execute_batch("INSERT INTO users(sub,name) VALUES('user','User');
+        INSERT INTO devices(id,sub,public_key,name) VALUES('123456789','user','key','MacBook Pro');").unwrap();
+    let d = Db::new(c, String::new(), String::new(), String::new()).unwrap();
+    let d = Db::new(d.sql, String::new(), String::new(), String::new()).unwrap();
+    let platform: String = d
+        .sql
+        .query_row(
+            "SELECT platform FROM devices WHERE id='123456789'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(platform, "unknown");
+}
+
+#[test]
+fn subscription_and_ownership() -> Result<()> {
+    let db = setup();
+    let mut d = db.lock().unwrap();
+    ensure!(
+        d.call(
+            "b",
+            "rename",
+            &json!({"device":"100000001","name":"attack"})
+        )
+        .is_err()
+    );
+    d.call(
+        "a",
+        "rename",
+        &json!({"device":"100000001","name":"Office"}),
+    )?;
+    let c = &d.sql;
+    ensure!(membership::allows(c, "b", "direct").is_err());
+    membership::grant(c, "b", "direct", 1, "gift")?;
+    membership::allows(c, "b", "direct")?;
+    ensure!(membership::allows(c, "b", "relay").is_err());
+    let q = membership::quote(c, "b", "relay")?;
+    ensure!(q["upgrade"] == true && q["amount_fen"] == 7500);
+    membership::grant(c, "b", "relay", 3, "gift")?;
+    membership::allows(c, "b", "relay")?;
+    membership::register(c, "new", "N")?;
+    membership::register(c, "new", "N")?;
+    ensure!(
+        c.query_row(
+            "SELECT count(*) FROM periods WHERE sub='new' AND until-start=259200",
+            [],
+            |r| r.get::<_, i64>(0)
+        )? == 1
+    );
+    c.execute("UPDATE periods SET until=unixepoch() WHERE sub='new'", [])?;
+    ensure!(membership::allows(c, "new", "direct").is_err());
+    Ok(())
 }

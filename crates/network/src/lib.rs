@@ -78,7 +78,7 @@ impl Request {
         );
         ensure!(!self.temporary || (!self.resume && !self.remember));
         ensure!(!self.resume || self.remember);
-        ensure!(!self.remember || self.route == "direct" || self.limit > 0);
+
         let mapping = matches!(self.kind.as_str(), "forward" | "reverse");
         ensure!(!self.remember || mapping);
         ensure!(

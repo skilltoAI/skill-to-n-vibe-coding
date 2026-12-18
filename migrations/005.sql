@@ -1,0 +1,12 @@
+BEGIN IMMEDIATE;
+ALTER TABLE devices RENAME COLUMN approved TO enabled;
+UPDATE users SET enabled=1,policy=CASE WHEN policy=0 THEN 4095 ELSE policy END WHERE enabled=0 AND NOT EXISTS(SELECT 1 FROM login_denials WHERE scope='user' AND subject=users.sub);
+UPDATE devices SET enabled=1,policy=CASE WHEN policy=0 THEN 4095 ELSE policy END WHERE enabled=0 AND NOT EXISTS(SELECT 1 FROM login_denials WHERE scope='device' AND subject=devices.id);
+CREATE TABLE periods(id INTEGER PRIMARY KEY,sub TEXT NOT NULL,plan TEXT NOT NULL,start INTEGER NOT NULL,until INTEGER NOT NULL,source TEXT NOT NULL);
+CREATE INDEX membership_by_user ON periods(sub,until);
+CREATE TABLE trial_history(sub TEXT PRIMARY KEY);
+INSERT INTO trial_history SELECT sub FROM users;
+CREATE TABLE orders(id TEXT PRIMARY KEY,sub TEXT NOT NULL,plan TEXT NOT NULL,amount_fen INTEGER NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,upgrade_until INTEGER NOT NULL);
+CREATE UNIQUE INDEX one_pending ON orders(sub) WHERE state='pending';
+PRAGMA user_version=5;
+COMMIT;

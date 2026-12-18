@@ -145,22 +145,6 @@ impl Instance {
     async fn report(&self) -> Result<V> {
         post(&self.base, "admin-overview", &self.admin, &json!({})).await
     }
-    async fn approve(&self) -> Result<()> {
-        let report = self.report().await?;
-        for (list, scope, field) in [("users", "user", "sub"), ("devices", "device", "id")] {
-            let items = report[list].as_array().context("overview")?;
-            ensure!(items.len() == if scope == "user" { 1 } else { 2 });
-            for item in items {
-                post(&self.base,"admin-policy",&self.admin,&json!({"type":scope,"id":item[field],"enabled":true,"policy":ALL,"cap":2_000_000_000u64})).await?;
-            }
-        }
-        Ok(())
-    }
-    async fn balance(&self, device: &V) -> Result<u64> {
-        post(&self.base, "balance", text(device, "token")?, &json!({})).await?["points"]
-            .as_u64()
-            .context("wallet balance")
-    }
     async fn transfer(&self, a: &V, b: &V, route: &str, n: usize) -> Result<()> {
         let tcp = TcpListener::bind("127.0.0.1:0").await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -250,83 +234,6 @@ impl Instance {
 }
 
 // Reuse the relay's original idempotency keys. All receipts must still match after the hold closed.
-async fn verify_receipts(report: &V, wallet: &str, token: &str) -> Result<()> {
-    loopback(wallet)?;
-    let sub = text(&report["users"][0], "sub")?;
-    let api = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let mut count = 0;
-    for row in report["holds"].as_array().context("missing holds")? {
-        let id = text(row, "id")?;
-        let total = row["points"].as_u64().context("reservation")?;
-        let used = row["used"].as_u64().context("debit")?;
-        let mut reservation = String::new();
-        for (endpoint, action, key, points, remaining) in [
-            ("reservations", "reserve", id.to_owned(), total, total),
-            (
-                "settlements",
-                "settle",
-                format!("s-{id}"),
-                used,
-                total - used,
-            ),
-            ("releases", "release", format!("r-{id}"), total - used, 0),
-        ] {
-            if points == 0 {
-                continue;
-            }
-            let mut body = json!({"sub":sub,"idempotency_key":key});
-            if action != "reserve" {
-                body["reservation_id"] = json!(&reservation)
-            }
-            if action != "release" {
-                body["points"] = json!(points)
-            }
-            let response = api
-                .post(format!("{wallet}/{endpoint}"))
-                .bearer_auth(token)
-                .json(&body)
-                .send()
-                .await?;
-            ensure!(
-                response.status().is_success(),
-                "{action} replay {}",
-                response.status()
-            );
-            let receipt = response.json::<V>().await?["data"].clone();
-            let tid = text(&receipt, "transaction_id")?;
-            ensure!(tid.len() == 36 && tid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
-            if action == "reserve" {
-                reservation = tid.to_owned();
-            }
-            ensure!(
-                receipt["reservation_id"] == reservation
-                    && receipt["action"] == action
-                    && receipt["points"] == points
-                    && receipt["remaining_points"] == remaining
-            );
-            let saved = api
-                .get(format!("{wallet}/transactions/{tid}"))
-                .bearer_auth(token)
-                .query(&[("sub", sub)])
-                .send()
-                .await?
-                .json::<V>()
-                .await?;
-            ensure!(
-                saved["success"] == true && saved["data"] == receipt,
-                "{action} receipt mismatch"
-            );
-            count += 1;
-        }
-    }
-    println!("Verified {count} immutable wallet receipts after replay");
-    Ok(())
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires the isolated skillto.ai Go test provider and PostgreSQL wallet"]
 async fn platform_roundtrip() -> Result<()> {
@@ -343,41 +250,9 @@ async fn platform_roundtrip() -> Result<()> {
         .await
         .context("device B")?;
     ensure!(a["id"] != b["id"]);
-    ensure!(rig.balance(&a).await.is_err());
-    rig.approve().await?;
-    let initial = rig.balance(&a).await?;
-    ensure!(initial >= 2 && rig.balance(&b).await? == initial);
-    println!("PKCE and device approval OK, isolated wallet {initial} points");
-    for (route, bytes, count, used) in [
-        ("direct", 65536, 0, 0),
-        ("relay", 35_000_000, 1, 0),
-        ("relay", 66_000_000, 2, 1),
-    ] {
+    for (route, bytes) in [("direct", 65536), ("relay", 35000000)] {
         rig.transfer(&a, &b, route, bytes).await?;
-        let report = rig.report().await?;
-        let holds = report["holds"].as_array().context("holds")?;
-        ensure!(holds.len() == count);
-        let metered = holds
-            .iter()
-            .map(|h| h["bytes"].as_u64().unwrap())
-            .sum::<u64>();
-        let charged = holds
-            .iter()
-            .map(|h| h["used"].as_u64().unwrap())
-            .sum::<u64>();
-        ensure!(charged == used && charged == metered / UNIT);
-        ensure!(report["users"][0]["tail"] == metered % UNIT);
-        ensure!(
-            rig.balance(&a).await? == initial - used && rig.balance(&b).await? == initial - used
-        );
-        println!(
-            "{route} payload={bytes}, total billable bytes={metered}, settled points={charged}"
-        );
     }
-    verify_receipts(&rig.report().await?, wallet, text(&fixture, "token")?).await?;
-    ensure!(
-        rig.balance(&a).await? == initial - 1,
-        "wallet changed after replay"
-    );
+    ensure!(rig.report().await?["orders"].as_array().unwrap().is_empty());
     Ok(())
 }

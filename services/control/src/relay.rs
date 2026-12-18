@@ -141,7 +141,7 @@ async fn session(db: &Shared, id: &str, mut a: Half, mut b: Half, direct: bool) 
         std::future::pending::<()>().await;
         unreachable!()
     }
-    // Only fixed-size SPAKE2 messages and a bounded confirmation can precede the wallet grant.
+    // Only fixed-size SPAKE2 messages and a bounded confirmation can precede the usage tracking.
     timeout(Duration::from_secs(8), async {
         let (mut at, mut ar) = a.conn.accept_bi().await?;
         let (mut bt, mut br) = b.conn.open_bi().await?;
@@ -153,7 +153,17 @@ async fn session(db: &Shared, id: &str, mut a: Half, mut b: Half, direct: bool) 
             if n == 33 {
                 ensure!(y.len() == 33)
             } else {
-                fund(db, id).await?
+                let mut d = db.lock().unwrap();
+                let t = d.live.get(id).context("expired")?.a.clone();
+                let sub = d.policy(&t.src)?.0;
+                membership::allows(&d.sql, &sub, "relay")?;
+                d.live.get_mut(id).unwrap().allocation = Some(membership::Usage {
+                    sub,
+                    business: t.key(),
+                    device: t.src,
+                    sent: 0,
+                    received: 0,
+                });
             }
             send(&mut at, &y).await?;
         }
@@ -165,7 +175,6 @@ async fn session(db: &Shared, id: &str, mut a: Half, mut b: Half, direct: bool) 
     let meter = Arc::new(Meter {
         db: db.clone(),
         id: id.into(),
-        lock: tokio::sync::Mutex::new(()),
     });
     let reverse = db
         .lock()
@@ -192,7 +201,7 @@ async fn session(db: &Shared, id: &str, mut a: Half, mut b: Half, direct: bool) 
             loop {
                 let packet = src.read_datagram().await?;
                 let n = packet.len() as u64;
-                m.take(n).await?;
+
                 let ok = dst.send_datagram_wait(packet).await;
                 m.commit(n, forward, if ok.is_ok() { n } else { 0 })?;
                 ok?;
@@ -218,60 +227,19 @@ async fn session(db: &Shared, id: &str, mut a: Half, mut b: Half, direct: bool) 
         }
     }
 }
-async fn fund(db: &Shared, id: &str) -> Result<()> {
-    let d = db.clone();
-    let i = id.to_string();
-    tokio::task::spawn_blocking(move || wallet::allocate(&d, &i)).await??;
-    Ok(())
-}
 struct Meter {
     db: Shared,
     id: String,
-    lock: tokio::sync::Mutex<()>,
 }
 impl Meter {
-    async fn take(&self, n: u64) -> Result<()> {
-        let _guard = self.lock.lock().await;
-        loop {
-            let renew = {
-                let mut d = self.db.lock().unwrap();
-                let Db { live, sql, .. } = &mut *d;
-                let l = live.get_mut(&self.id).context("expired")?;
-                let a = l.allocation.as_mut().context("no funds")?;
-                if a.total >= a.sent + a.received + a.inflight + n {
-                    a.inflight += n;
-                    return Ok(());
-                }
-                if a.inflight == 0 {
-                    l.allocation.take().unwrap().finish(sql, &self.id)?;
-                    true
-                } else {
-                    false
-                }
-            };
-            if renew {
-                fund(&self.db, &self.id).await?;
-                let d = self.db.lock().unwrap();
-                ensure!(
-                    d.live
-                        .get(&self.id)
-                        .and_then(|l| l.allocation.as_ref())
-                        .is_some_and(|a| a.total >= n),
-                    "remaining quota too small"
-                );
-            } else {
-                tokio::time::sleep(Duration::from_millis(1)).await
-            }
-        }
-    }
-    fn commit(&self, n: u64, forward: bool, sent: u64) -> Result<()> {
+    fn commit(&self, _n: u64, forward: bool, sent: u64) -> Result<()> {
         let mut d = self.db.lock().unwrap();
         let a = d
             .live
             .get_mut(&self.id)
             .and_then(|l| l.allocation.as_mut())
             .context("expired")?;
-        a.inflight -= n;
+
         if forward {
             a.sent += sent
         } else {
@@ -289,7 +257,7 @@ async fn pipe(mut rx: RecvStream, mut tx: SendStream, m: Arc<Meter>, forward: bo
         let mut buf = &chunk.bytes[..];
         while !buf.is_empty() {
             let n = buf.len() as u64;
-            m.take(n).await?;
+
             let result = tx.write(buf).await;
             m.commit(n, forward, result.as_ref().copied().unwrap_or(0) as u64)?;
             let Ok(sent) = result else { return Ok(()) };

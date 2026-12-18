@@ -26,13 +26,13 @@ type RowData = Record<string, string | number | null>;
 type Data = Record<string, RowData[]>;
 const resources: Record<string, string> = {
   overview: "数据总览",
-  users: "企业成员",
-  devices: "设备审批",
+  users: "平台用户",
+  devices: "个人设备",
   services: "发布服务",
   sessions: "业务连接",
   totals: "本月用户用量",
   traffic: "流量明细",
-  holds: "积分流水",
+  orders: "会员订单", periods:"会员记录",
   audit: "操作审计",
 };
 const rights = [
@@ -53,11 +53,7 @@ const fields: Record<string, string> = {
   id: "编号",
   name: "名称",
   sub: "账号",
-  department: "部门",
-  enabled: "启用",
-  approved: "审批",
-  cap: "月度上限",
-  tail: "待累计",
+  plan:"档位",start:"开始",until:"到期",source:"来源",amount_fen:"金额（分）",enabled:"可用",
   policy: "权限",
   protocol: "协议",
   port: "端口",
@@ -90,13 +86,13 @@ const fields: Record<string, string> = {
   reason: "结束原因",
 };
 const visible: Record<string, string> = {
-  users: "sub name department enabled cap tail policy",
-  devices: "id name sub approved last_seen cap policy",
+  users: "sub name enabled policy",
+  devices: "id name sub enabled last_seen policy",
   services: "name protocol port owner grantee",
   sessions: "src dst payer kind entry route sent received started ended reason",
   totals: "sub kind bytes",
   traffic: "month sub device kind target business bytes",
-  holds: "sub id points bytes used state created",
+  orders:"sub id plan amount_fen state created", periods:"sub plan start until source",
   audit: "ts actor event object",
 };
 const terms: Record<string, string> = {
@@ -121,11 +117,11 @@ const gb = (n: number) =>
 function cell(k: string, v: RowData[string]) {
   if (v == null)
     return k === "ended" ? <Tag color="processing">进行中</Tag> : "—";
-  if (["last_seen", "created", "started", "ended", "ts"].includes(k))
+  if (["start","until","last_seen", "created", "started", "ended", "ts"].includes(k))
     return v
       ? new Date(+v * 1000).toLocaleString("zh-CN", { hour12: false })
       : "未上线";
-  if (["approved", "enabled"].includes(k))
+  if (["enabled"].includes(k))
     return <Tag color={v ? "green" : "orange"}>{v ? "已开通" : "未开通"}</Tag>;
   if (["bytes", "sent", "received", "cap", "tail"].includes(k)) return gb(+v);
   if (k === "policy")
@@ -199,7 +195,7 @@ function App() {
   if (!data && webAdmin)
     return (
       <Card style={{ maxWidth: 420, margin: "15vh auto" }}>
-        {error ? <><Alert type="error" message={error} /><Button href="/admin">重新登录</Button></> : "正在加载企业控制台…"}
+        {error ? <><Alert type="error" message={error} /><Button href="/admin">重新登录</Button></> : "正在加载平台控制台…"}
       </Card>
     );
   if (!data)
@@ -207,7 +203,7 @@ function App() {
       <Card style={{ maxWidth: 420, margin: "15vh auto" }}>
         <Space direction="vertical" size={20} style={{ width: "100%" }}>
           <Typography.Title level={3}>
-            skillto-n-vibe · 企业管理
+            skillto-n-vibe · 平台管理
           </Typography.Title>
           <Input.Password
             placeholder="管理服务访问凭据"
@@ -247,11 +243,11 @@ function App() {
                 ...row,
                 type: p === "users" ? "user" : "device",
                 id: row.id ?? row.sub,
-                enabled: row.enabled ?? row.approved,
+                enabled: row.enabled,
               })
             }
           >
-            审批与权限
+            权限设置
           </Button>
         ) : !row.ended ? (
           <Popconfirm
@@ -305,7 +301,7 @@ function App() {
     URL.revokeObjectURL(url);
   }
   const stats = [
-    ["已审批设备", data.devices.filter((d) => d.approved).length],
+    ["可用设备", data.devices.filter((d) => d.enabled).length],
     [
       "在线设备",
       data.devices.filter((d) => Date.now() / 1000 - Number(d.last_seen) < 15)
@@ -400,7 +396,7 @@ function App() {
         </Card>
         <Typography.Paragraph type="secondary">
           每 10 秒更新。流量使用十进制 GB，导出为字节。仅展示受管业务，近 500
-          条会话与积分流水。明细展示最近 1000 条，本月汇总按北京时间统计全部记录。
+          条会话与订单。明细展示最近 1000 条，本月汇总按北京时间统计全部记录。
         </Typography.Paragraph>
         {edit && (
           <Modal
@@ -412,30 +408,16 @@ function App() {
           >
             <Space direction="vertical" size={18} style={{ width: "100%" }}>
               <Space>
-                审批通过{" "}
+                允许使用{" "}
                 <Switch
                   checked={!!edit.enabled}
                   onChange={(v) => set({ ...edit, enabled: +v })}
                 />
               </Space>
-              {edit.type === "user" && (
-                <Input
-                  placeholder="所属部门"
-                  value={String(edit.department ?? "")}
-                  onChange={(e) => set({ ...edit, department: e.target.value })}
-                />
-              )}
-              <div>
-                月度中继上限（GB）{" "}
-                <InputNumber
-                  min={0}
-                  max={1000000}
-                  value={Number(edit.cap) / 1e9}
-                  onChange={(n) =>
-                    set({ ...edit, cap: Math.round((n ?? 0) * 1e9) })
-                  }
-                />
-              </div>
+              {edit.type==="user" && <Space wrap>
+<select value={String(edit.tier??"relay")} onChange={e=>set({...edit,tier:e.target.value})}><option value="direct">P2P</option><option value="relay">高速中继</option></select>
+<InputNumber min={1} max={120} precision={0} value={Number(edit.months??1)} onChange={n=>set({...edit,months:n??1})}/>个月
+<Popconfirm title="确认赠送该用户会员？" onConfirm={()=>mutate("grant",{id:edit.id,months:edit.months??1,plan:edit.tier??"relay"})}><Button>赠送会员</Button></Popconfirm></Space>}
               <div>
                 {rights.map((k, i) => (
                   <Checkbox
@@ -452,7 +434,7 @@ function App() {
               </div>
               <Alert
                 type="info"
-                message="账号和设备均须审批并开启登录。最终权限取两者交集。中继上限为 0 时禁止消费。"
+                message="账号和设备限制同时生效。封禁将撤销登录。"
               />
             </Space>
           </Modal>
