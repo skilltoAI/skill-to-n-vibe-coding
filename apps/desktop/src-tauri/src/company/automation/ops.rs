@@ -581,7 +581,7 @@ pub(super) async fn handle(x: &Ctx, t: &str, a: &V, id: &str) -> Result<V> {
     match t {
         "snv_devices" | "snv_permissions" => {
             let mut out = vec![];
-            for g in list(x, "grant")? {
+            for g in grants(x)? {
                 let d = field(&g, "deviceId")?;
                 if allowed(x, d, "").is_err() {
                     continue;

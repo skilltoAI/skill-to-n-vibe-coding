@@ -38,6 +38,7 @@ fn init() -> Result<()> {
  CREATE TABLE IF NOT EXISTS audit(at INTEGER,account TEXT,profile TEXT,tool TEXT,device TEXT,result TEXT,request_id TEXT);
  CREATE TABLE IF NOT EXISTS mutations(account TEXT,profile TEXT,id TEXT,at INTEGER,PRIMARY KEY(account,profile,id));
  CREATE TABLE IF NOT EXISTS settings(id TEXT PRIMARY KEY,val INTEGER);
+ INSERT OR IGNORE INTO settings(id,val) VALUES('enabled',1);
  DELETE FROM mutations WHERE at<unixepoch()-86400;
  DELETE FROM audit WHERE at<unixepoch()-2592000;")?;
     Ok(())
@@ -117,10 +118,50 @@ fn port_ok(s: &str, port: u16) -> bool {
         matches!((a.parse::<u16>(),b.parse::<u16>()),(Ok(lo),Ok(hi)) if lo>0&&lo<=port&&port<=hi)
     })
 }
+// Server ownership is authoritative. Never cache implicit access as an explicit grant.
+fn effective(mut grants: Vec<V>, snapshot: &V) -> Vec<V> {
+    if let Some(peers) = snapshot["devices"].as_array() {
+        for peer in peers {
+            let Some(d) = peer["id"].as_str() else {
+                continue;
+            };
+            if peer["mine"] != 1 || d == snapshot["id"] || grants.iter().any(|g| g["deviceId"] == d)
+            {
+                continue;
+            }
+            grants.push(json!({"deviceId":d,"implicit":true,"revision":"owned-v1","route":"direct","routes":["direct","relay"],
+                "caps":["screen","input","clipboard.read","clipboard.write","terminal","exec","files.read","files.write","delete","forward","reverse","persistent","publish"],
+                "protocols":["tcp","udp"],"ports":"1-65535","entries":"1-65535"}));
+        }
+    }
+    grants.retain(|g| g["disabled"] != true);
+    grants
+}
+fn grants(x: &Ctx) -> Result<Vec<V>> {
+    ensure!(x.account == account()?, "LOGIN_REQUIRED");
+    Ok(effective(
+        list(x, "grant")?,
+        &CLIENT.lock().unwrap().snapshot,
+    ))
+}
+#[test]
+fn owned_defaults() {
+    let devices = json!({"id":"1","devices":[{"id":"1","mine":1},{"id":"2","mine":1},{"id":"3","mine":0},{"id":"4"}]});
+    let g = effective(vec![], &devices);
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0]["deviceId"], "2");
+    assert_eq!(g[0]["caps"].as_array().unwrap().len(), 13);
+    assert!(effective(vec![json!({"deviceId":"2","disabled":true})], &devices).is_empty());
+    let limited = json!({"deviceId":"2","caps":["screen"]});
+    assert_eq!(effective(vec![limited.clone()], &devices), vec![limited]);
+}
 fn allowed(x: &Ctx, d: &str, cap: &str) -> Result<V> {
     ensure!(enabled(), "MCP_DISABLED");
     ensure!(account()? == x.account, "LOGIN_REQUIRED");
-    let g = get(x, "grant", d).context("DEVICE_PERMISSION_REQUIRED")?;
+    let g = grants(x)?
+        .into_iter()
+        .find(|g| g["deviceId"] == d)
+        .context("DEVICE_PERMISSION_REQUIRED")?;
     ensure!(
         cap.is_empty() || has(&g, "caps", cap),
         "DEVICE_PERMISSION_REQUIRED"
@@ -171,7 +212,7 @@ pub(super) async fn ui(app: &AppHandle, op: &str, v: V) -> Result<V> {
                 }
             }
             return Ok(
-                json!({"enabled":enabled(),"grants":list(&x,"grant")?,"bound":saved(&format!("mcp-{p}"))?.is_some(),"log":log,"live":live,"rules":list(&x,"mapping")?,"tasks":ops::tasks(&x)}),
+                json!({"enabled":enabled(),"grants":grants(&x)?,"bound":saved(&format!("mcp-{p}"))?.is_some(),"log":log,"live":live,"rules":list(&x,"mapping")?,"tasks":ops::tasks(&x)}),
             );
         }
         "ai.enable" => {
@@ -208,8 +249,8 @@ pub(super) async fn ui(app: &AppHandle, op: &str, v: V) -> Result<V> {
                 );
                 ensure!(has(&v, "routes", field(&v, "route")?));
             }
-            if get(&x, "grant", d).is_ok() {
-                remove(&x, "grant", d)?;
+            {
+                save(&x, "grant", d, &json!({"deviceId":d,"disabled":true}))?;
                 stop_where(|s| s.x.profile == p && s.x.account == x.account && s.device == d).await;
                 ops::cancel_all(Some((&x, d)));
                 for r in list(&x, "mapping")? {
