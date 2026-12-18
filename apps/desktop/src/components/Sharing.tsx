@@ -11,7 +11,10 @@ export type Grant = {
   ports: string;
   protocols: string[];
 };
-export type Access = Record<string, { caps: string[]; grants: Grant[] }>;
+export type Access = Record<
+  string,
+  { caps: string[]; grants: Grant[]; legacy?: boolean }
+>;
 export const request = <T,>(op: string, data: object = {}) =>
   invoke<T>("company", { op, data });
 export function names(zh: boolean): Record<string, string> {

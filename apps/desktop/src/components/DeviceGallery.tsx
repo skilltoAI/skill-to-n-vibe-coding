@@ -303,6 +303,21 @@ export function DeviceGallery({
                     onChange={(e) => pass(e.target.value)}
                   />
                 </label>
+                {editing.id === target && access[target]?.legacy && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() =>
+                      void run(async () => {
+                        await onShare("access.forget", { target });
+                      })
+                    }
+                  >
+                    {zh
+                      ? "忘记旧版口令及恢复规则"
+                      : "Forget legacy passcodes and resume rules"}
+                  </button>
+                )}
                 {editing.id === target &&
                   access[target]?.grants.map((g) => (
                     <div className="nvrow" key={g.id}>

@@ -147,13 +147,10 @@ pub(super) fn peer(
     Ok(serde_json::from_str(&raw)?)
 }
 fn valid(s: &V, d: &str, g: &V) -> bool {
-    s["devices"]
-        .as_array()
-        .is_some_and(|ds| ds.iter().any(|r| r["id"] == d && r["mine"] == 1))
-        || s["pairAccess"].as_array().is_some_and(|v| {
-            v.iter()
-                .any(|r| r["device"] == d && r["credential"] == g["id"])
-        })
+    s["pairAccess"].as_array().is_some_and(|v| {
+        v.iter()
+            .any(|r| r["device"] == d && r["credential"] == g["id"])
+    })
 }
 pub(super) fn available(a: &Auth, d: &str, id: &str) -> Result<bool> {
     let list = records(a, d)?;
@@ -173,15 +170,16 @@ pub(super) fn summary(a: &Auth, s: &mut V) -> Result<()> {
             let mut grants = records(a, d)?;
             grants.retain(|g| valid(s, d, g));
             let mut caps = vec![];
+            let mut legacy = false;
             for k in CAPS {
                 let kind = if k == "mapping" { "forward" } else { k };
-                if grants.iter().any(|g| permits(g, kind, None))
-                    || (k != "mapping" && saved(&peer_key(a, d, kind)?)?.is_some())
-                {
+                let cached = saved(&peer_key(a, d, kind)?)?.is_some();
+                legacy |= cached;
+                if grants.iter().any(|g| permits(g, kind, None)) || (k != "mapping" && cached) {
                     caps.push(k)
                 }
             }
-            peers[d] = json!({"caps":caps,"grants":grants});
+            peers[d] = json!({"caps":caps,"grants":grants,"legacy":legacy});
         }
     }
     s["access"] = peers;
@@ -218,6 +216,17 @@ pub(super) async fn pair(a: &Auth, d: &str, pwd: &str) -> Result<V> {
                     .context("口令验证失败")?;
                 ensure!(owner(a)? == owner(&auth()?)?);
                 insert(a, d, &g, pwd)?;
+                // The authenticated proof may precede our next directory poll.
+                // Seed only this credential; the service still checks every launch.
+                let mut c = CLIENT.lock().unwrap();
+                if c.auth
+                    .as_ref()
+                    .is_some_and(|current| current.session["id"] == a.session["id"])
+                {
+                    if let Some(rows) = c.snapshot["pairAccess"].as_array_mut() {
+                        rows.push(json!({"device":d,"credential":g["id"]}));
+                    }
+                }
                 return Ok(g);
             }
             _ => {}
@@ -430,4 +439,14 @@ fn scoped_credentials_isolate_business_and_ports() {
     assert!(!permits(&g, "reverse", Some(("udp", 8080))));
     assert!(!permits(&g, "forward", Some(("tcp", 8101))));
     assert_eq!(random().len(), 12);
+}
+
+#[test]
+fn ownership_alone_does_not_keep_revoked_credentials() {
+    let mut s =
+        json!({"devices":[{"id":"a","mine":1}],"pairAccess":[{"device":"a","credential":"yes"}]});
+    assert!(valid(&s, "a", &json!({"id":"yes"})));
+    assert!(!valid(&s, "a", &json!({"id":"no"})));
+    s["pairAccess"] = json!([]);
+    assert!(!valid(&s, "a", &json!({"id":"yes"})));
 }

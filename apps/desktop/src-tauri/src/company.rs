@@ -197,6 +197,12 @@ async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
             None
         };
         let password = if t.request.resume {
+            if checked.is_none() {
+                ensure!(
+                    saved(&slot_key(&t.request.credential)?)?.is_some(),
+                    "原口令已撤销"
+                );
+            }
             saved(&grant(&t, false)?)?.context("映射授权失效")?
         } else if t.request.temporary {
             let (pwd, expires) = c.temporary.clone().context("无临时口令")?;
@@ -741,29 +747,6 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
             };
             let (slot, _): (String, String) = serde_json::from_str(&raw)?;
             Ok(json!({"slot":slot}))
-        }
-        "pass" | "removePass" => {
-            let slot = data["slot"].as_str().context("口令类型")?;
-            let key = slot_key(slot)?;
-            if op == "removePass" {
-                erase(&key)?;
-            } else {
-                let p = field(&data, "password")?;
-                ensure!(
-                    p.chars().count() >= 12 && p.len() <= 128,
-                    "口令须至少 12 位"
-                );
-                for other in SLOTS {
-                    ensure!(
-                        slot == other || saved(&slot_key(other)?)?.as_deref() != Some(p),
-                        "不同权限请使用不同口令"
-                    );
-                }
-                store(&key, p)?;
-            }
-            store("credential-version", &nonce())?;
-            close_all();
-            Ok(json!({}))
         }
         "temporary" => {
             let pwd = format!("{:08}", rand::random_range(0..100000000));
