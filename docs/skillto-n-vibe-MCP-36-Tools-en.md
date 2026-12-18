@@ -217,4 +217,3 @@ taskId* (string), action* (status/wait/cancel), timeoutMs (integer), requestId (
 List grants or open local request panel
 
 action* (list/request), deviceId (string), capabilities (array), reason (string), requestId (string)
-

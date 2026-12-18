@@ -217,4 +217,3 @@ taskId* (string), action* (status/wait/cancel), timeoutMs (integer), requestId (
 查询授权或打开本地授权面板
 
 action* (list/request), deviceId (string), capabilities (array), reason (string), requestId (string)
-
