@@ -29,6 +29,10 @@ pub async fn read(r: &mut RecvStream, max: usize) -> Result<Vec<u8>> {
     Ok(data)
 }
 pub fn endpoint(bind: SocketAddr) -> Result<(Endpoint, String)> {
+    let (ep, der, _) = identity(bind)?;
+    Ok((ep, der))
+}
+fn identity(bind: SocketAddr) -> Result<(Endpoint, String, Vec<u8>)> {
     let cert = rcgen::generate_simple_self_signed(vec!["snv.local".into()])?;
     let der = cert.cert.der().clone();
     let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
@@ -40,7 +44,11 @@ pub fn endpoint(bind: SocketAddr) -> Result<(Endpoint, String)> {
         .unwrap()
         .initial_rtt(Duration::from_millis(150));
     server.transport_config(cfg);
-    Ok((Endpoint::server(server, bind)?, hex::encode(der)))
+    Ok((
+        Endpoint::server(server, bind)?,
+        hex::encode(der),
+        cert.signing_key.serialize_der(),
+    ))
 }
 fn transport() -> Arc<quinn::TransportConfig> {
     let mut cfg = quinn::TransportConfig::default();
@@ -56,6 +64,63 @@ async fn dial(ep: &Endpoint, addr: SocketAddr, cert: &str) -> Result<Connection>
     let mut cfg = quinn::ClientConfig::with_root_certificates(Arc::new(roots))?;
     cfg.transport_config(transport());
     Ok(ep.connect_with(cfg, addr, "snv.local")?.await?)
+}
+// A split tunnel may use a different egress for the coordinator and the peer.
+// Only a cryptographically pinned client may arrive from an unexpected IP.
+fn peer_tls(
+    own: &str,
+    key: &[u8],
+    peer: &str,
+) -> Result<(quinn::ClientConfig, Arc<quinn::ServerConfig>)> {
+    use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from(hex::decode(peer)?))?;
+    let cert = vec![CertificateDer::from(hex::decode(own)?)];
+    let key = PrivatePkcs8KeyDer::from(key.to_vec());
+    let client = rustls::ClientConfig::builder()
+        .with_root_certificates(roots.clone())
+        .with_client_auth_cert(cert.clone(), key.clone_key().into())?;
+    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots)).build()?;
+    let server = rustls::ServerConfig::builder()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(cert, key.into())?;
+    let mut client = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(client)?));
+    client.transport_config(transport());
+    let mut server =
+        quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(server)?));
+    server.migration(false);
+    server.transport_config(transport());
+    Ok((client, Arc::new(server)))
+}
+async fn accept_peer(
+    ep: &Endpoint,
+    target: SocketAddr,
+    strict: Arc<quinn::ServerConfig>,
+    peer: &str,
+) -> Result<Connection> {
+    let expected = hex::decode(peer)?;
+    loop {
+        let incoming = ep.accept().await.context("endpoint stopped")?;
+        if incoming.remote_address().ip() == target.ip() {
+            return Ok(incoming.await?);
+        }
+        let Ok(handshake) = incoming.accept_with(strict.clone()) else {
+            continue;
+        };
+        let Ok(Ok(c)) = timeout(Duration::from_secs(3), handshake).await else {
+            continue;
+        };
+        if c.peer_identity()
+            .and_then(|id| id.downcast::<Vec<CertificateDer<'static>>>().ok())
+            .is_some_and(|chain| {
+                chain
+                    .first()
+                    .is_some_and(|leaf| leaf.as_ref() == expected.as_slice())
+            })
+        {
+            return Ok(c);
+        }
+    }
 }
 #[derive(Serialize, Deserialize)]
 pub struct Join {
@@ -144,7 +209,7 @@ pub async fn connect(
         "[::]:0"
     }
     .parse()?;
-    let (ep, der) = endpoint(bind)?;
+    let (ep, der, key) = identity(bind)?;
     let probe = std::net::UdpSocket::bind(bind)?;
     probe.connect(addr)?;
     let local = SocketAddr::new(probe.local_addr()?.ip(), ep.local_addr()?.port());
@@ -157,7 +222,7 @@ pub async fn connect(
         &serde_json::to_vec(&Join {
             id: t.id.clone(),
             token: t.token.clone(),
-            cert: der,
+            cert: der.clone(),
             local,
             bidirectional: true,
         })?,
@@ -169,26 +234,20 @@ pub async fn connect(
         // Either NAT may permit only one direction. Only the requesting device
         // opens a stream, so both ends agree on exactly one winning connection.
         let target = p.remote;
+        let (client, strict) = peer_tls(&der, &key, &p.cert)?;
         let inbound = async {
-            loop {
-                let incoming = ep.accept().await.context("endpoint stopped")?;
-                if incoming.remote_address().ip() != target.ip() {
-                    incoming.ignore();
-                    continue;
-                }
-                let c = incoming.await?;
-                let stream = if out {
-                    // Prefer the pinned outgoing connection if both paths work.
-                    tokio::time::sleep(Duration::from_millis(350)).await;
-                    c.open_bi().await?
-                } else {
-                    c.accept_bi().await?
-                };
-                return Ok::<_, anyhow::Error>((c, stream));
-            }
+            let c = accept_peer(&ep, target, strict, &p.cert).await?;
+            let stream = if out {
+                // Prefer the pinned outgoing connection if both paths work.
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                c.open_bi().await?
+            } else {
+                c.accept_bi().await?
+            };
+            Ok::<_, anyhow::Error>((c, stream))
         };
         let outbound = async {
-            let c = dial(&ep, target, &p.cert).await?;
+            let c = ep.connect_with(client, target, "snv.local")?.await?;
             let stream = if out {
                 c.open_bi().await?
             } else {
@@ -286,5 +345,40 @@ pub async fn bounded(
         connect(addr, cert, t, out, password, info),
     )
     .await
-    .context("20 秒内未完成设备握手")?
+    .context(if t.request.route == "direct" {
+        "P2P 握手超时（20 秒）。请检查双方 VPN、代理分流及 UDP/NAT 限制。未切换到中继。"
+    } else {
+        "20 秒内未完成设备握手"
+    })?
+}
+
+#[tokio::test]
+async fn split_egress_requires_pinned_peer() -> Result<()> {
+    let (a, ac, ak) = identity("127.0.0.1:0".parse()?)?;
+    let (b, bc, bk) = identity("127.0.0.1:0".parse()?)?;
+    let (client, _) = peer_tls(&ac, &ak, &bc)?;
+    let (_, strict) = peer_tls(&bc, &bk, &ac)?;
+    let wrong = "192.0.2.1:8838".parse()?;
+    let accept = accept_peer(&b, wrong, strict, &ac);
+    let connect = async {
+        let (impostor, ic, ik) = identity("127.0.0.1:0".parse()?)?;
+        let (other, _) = peer_tls(&ic, &ik, &bc)?;
+        if let Ok(unverified) = impostor
+            .connect_with(other, b.local_addr()?, "snv.local")?
+            .await
+        {
+            timeout(Duration::from_secs(2), unverified.closed()).await?;
+        }
+        let c = a
+            .connect_with(client, b.local_addr()?, "snv.local")?
+            .await?;
+        Ok::<_, anyhow::Error>(c)
+    };
+    let (x, y) = timeout(Duration::from_secs(5), async {
+        tokio::try_join!(accept, connect)
+    })
+    .await??;
+    assert_eq!(x.remote_address(), a.local_addr()?);
+    assert_eq!(y.remote_address(), b.local_addr()?);
+    Ok(())
 }
