@@ -10,6 +10,8 @@ requestId (string)
 
 ## snv_devices
 
+Device results separate local AI permissions, saved credentialScopes and effectivePermissions. Availability, membership, ports, feature flags and revocations are checked at connection time. Passcodes are never returned.
+
 List authorized devices
 
 scope (all/mine/shared), onlineOnly (boolean), requestId (string)
@@ -166,9 +168,11 @@ deviceId* (string), serviceId* (string), requestId (string)
 
 ## snv_mapping
 
+Create with servicePort, entryPort and protocol on loopback only. web translates plain HTTP/1 and WebSocket on TCP. both returns tcp and udp rules, each managed by its own mappingId. Omit legacy serviceId with servicePort. A bound listener does not prove service reachability.
+
 Manage a private TCP or UDP mapping
 
-action* (list/create/start/stop/delete), deviceId (string), mappingId (string), serviceId (string), direction (remote_to_local/local_to_remote), entryPort (integer), route (direct/relay), persistent (boolean), requestId (string)
+action* (list/create/start/stop/delete), deviceId (string), mappingId (string), servicePort (1-65535), protocol (tcp/udp/both), web (boolean), serviceId (string), direction (remote_to_local/local_to_remote), entryPort (integer), route (direct/relay), persistent (boolean), requestId (string)
 
 ## snv_mapping_test
 

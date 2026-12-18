@@ -1,3 +1,5 @@
+import { names, type Access } from "./Sharing";
+import { IconTerminal, IconDownload } from "./Icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLang } from "../lib/i18n";
 import {
@@ -21,7 +23,6 @@ export type Device = {
   platform?: string;
   mine?: number;
 };
-export type Share = { grantId: number; device: string; name: string };
 const formatId = (s: string) => s.replace(/(\d{3})(?=\d)/g, "$1 ");
 export function DeviceArt({ platform }: { platform?: string }) {
   const src =
@@ -111,22 +112,19 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
 export function DeviceGallery({
   devices,
   self,
-  code,
-  shares,
+  access,
+  onAction,
   busy,
   onOpen,
   onShare,
 }: {
   devices: Device[];
   self: string;
-  code?: string;
-  shares: Share[];
+  access: Access;
+  onAction: (id: string, k: string, route: string) => void;
   busy: boolean;
   onOpen: (id: string, mapping: boolean) => void;
-  onShare: (
-    op: "share" | "unshare" | "rename",
-    data: object,
-  ) => Promise<unknown>;
+  onShare: (op: string, data: object) => Promise<unknown>;
 }) {
   const zh = useLang() === "zh";
   const [group, filter] = useState(0),
@@ -135,8 +133,8 @@ export function DeviceGallery({
   const [compact, layout] = useState(
     () => localStorage.getItem("nv.cards") === "list",
   );
-  const [manage, dialog] = useState(false),
-    [device, pick] = useState(self),
+  const [password, pass] = useState(""),
+    [del, remove] = useState(false),
     [target, setTarget] = useState(""),
     [feedback, notice] = useState(""),
     [saving, save] = useState(false);
@@ -150,24 +148,32 @@ export function DeviceGallery({
       return {};
     }
   });
+  const [routes, update] = useState<Record<string, string>>({});
+  function route(id: string) {
+    return (
+      routes[id] ??
+      (localStorage.getItem("nv.link." + self + "." + id) === "relay"
+        ? "relay"
+        : "direct")
+    );
+  }
+  function begin(d: Device) {
+    remove(false);
+    edit(d);
+    change(d.name);
+    setTarget(d.id);
+    pass("");
+    notice("");
+  }
   function pencil(d: Device) {
-    const label =
-      d.mine === 1
-        ? zh
-          ? "修改设备名称"
-          : "Rename device"
-        : zh
-          ? "设置本机备注"
-          : "Local nickname";
+    const label = zh ? "编辑设备" : "Edit device";
     return (
       <button
         className="icon-only"
         title={label}
         aria-label={label}
         onClick={() => {
-          edit(d);
-          change(d.name);
-          notice("");
+          begin(d);
         }}
       >
         <IconPencil size={16} />
@@ -189,77 +195,178 @@ export function DeviceGallery({
   const tabs = zh
     ? ["全部设备", "我的电脑", "共享给我"]
     : ["All devices", "My computers", "Shared with me"];
-  const connect = zh ? "连接" : "Connect";
-  const share = zh ? "共享设备" : "Share device";
-  const copy = zh ? "复制设备 ID" : "Copy device ID";
-  async function update(op: "share" | "unshare" | "rename", data: object) {
+  const share = zh ? "添加共享设备" : "Add shared device";
+  const labels = names(zh);
+  async function run(fn: () => Promise<void>) {
     save(true);
     notice("");
     try {
-      await onShare(op, data);
-      setTarget("");
-      notice(zh ? "已更新共享设置" : "Sharing updated");
-    } catch {
-      notice(
-        zh
-          ? "未能更新，请检查分享码或重复授权。"
-          : "Could not update. Check the code or existing shares.",
-      );
+      await fn();
+    } catch (e) {
+      notice(String(e));
     } finally {
       save(false);
     }
   }
+  const copy = zh ? "复制设备 ID" : "Copy device ID";
   return (
     <div className="gallery">
       {editing && (
         <Panel
-          title={
-            editing.mine === 1
-              ? zh
-                ? "修改设备名称"
-                : "Rename device"
-              : zh
-                ? "仅修改本机备注"
-                : "Local nickname only"
-          }
-          close={() => edit(null)}
           busy={saving}
+          close={() => {
+            pass("");
+            edit(null);
+          }}
+          title={!editing.id ? share : zh ? "编辑设备" : "Edit device"}
         >
           <form
-            className="nvrow"
-            onSubmit={async (e) => {
+            className="nv-fields"
+            onSubmit={(e) => {
               e.preventDefault();
-              if (saving || !name.trim()) return;
-              save(true);
-              try {
-                if (editing.mine === 1)
+              void run(async () => {
+                const changed = target !== editing.id;
+                if (target !== self && (password || changed))
+                  await onShare("access.pair", { target, password });
+                if (
+                  editing.mine === 1 &&
+                  !changed &&
+                  name.trim() !== editing.name
+                )
                   await onShare("rename", {
-                    device: editing.id,
+                    device: target,
                     name: name.trim(),
                   });
-                else {
-                  const next = { ...aliases, [editing.id]: name.trim() };
+                else if (!editing.mine || changed) {
+                  const next = { ...aliases, [target]: name.trim() };
                   localStorage.setItem(aliasKey, JSON.stringify(next));
                   setAliases(next);
                 }
+                if (changed && editing.id && !editing.mine)
+                  await onShare("access.remove", { target: editing.id });
+                pass("");
                 edit(null);
-              } catch {
-                notice(zh ? "保存失败，请重试" : "Unable to save");
-              } finally {
-                save(false);
-              }
+                filter(0);
+                input("");
+              });
             }}
           >
-            <input
-              autoFocus
-              aria-label={zh ? "设备名称" : "Device name"}
-              value={name}
-              maxLength={48}
-              onChange={(e) => change(e.target.value)}
-            />
-            <button className="primary" disabled={saving || !name.trim()}>
-              {zh ? "保存" : "Save"}
-            </button>
+            <label>
+              {zh ? "设备 ID" : "Device ID"}
+              <input
+                required
+                readOnly={editing.id === self}
+                pattern="[0-9]{9}"
+                value={target}
+                onChange={(e) =>
+                  setTarget(e.target.value.replace(/\D/g, "").slice(0, 9))
+                }
+              />
+            </label>
+            {editing.id && editing.id !== target && (
+              <small>
+                {zh
+                  ? "验证成功后改连新设备。原设备的真实 ID 不变。"
+                  : "The new device must verify first. Device identities stay unchanged."}
+              </small>
+            )}
+            <label>
+              {editing.mine && target === editing.id
+                ? zh
+                  ? "设备名称"
+                  : "Device name"
+                : zh
+                  ? "本机别名"
+                  : "Local alias"}
+              <input
+                maxLength={40}
+                required={!!editing.mine}
+                value={name}
+                onChange={(e) => change(e.target.value)}
+              />
+            </label>
+            {editing.id !== self && (
+              <>
+                <label>
+                  {zh ? "对端口令" : "Peer passcode"}
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    required={!editing.id || target !== editing.id}
+                    maxLength={128}
+                    value={password}
+                    placeholder={
+                      zh
+                        ? "输入新口令以验证并保存"
+                        : "Enter a passcode to verify and save"
+                    }
+                    onChange={(e) => pass(e.target.value)}
+                  />
+                </label>
+                {editing.id === target &&
+                  access[target]?.grants.map((g) => (
+                    <div className="nvrow" key={g.id}>
+                      <small>
+                        {g.caps.map((k) => labels[k]).join(" · ")}{" "}
+                        {g.caps.includes("mapping") && g.ports}
+                      </small>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() =>
+                          void run(async () => {
+                            await onShare("access.forget", {
+                              target,
+                              id: g.id,
+                            });
+                          })
+                        }
+                      >
+                        {zh ? "忘记口令" : "Forget"}
+                      </button>
+                    </div>
+                  ))}
+              </>
+            )}
+            <div className="nvrow">
+              <button
+                className="primary"
+                disabled={saving || (target === self && editing.id !== self)}
+              >
+                {saving
+                  ? zh
+                    ? "验证中…"
+                    : "Verifying…"
+                  : zh
+                    ? "保存"
+                    : "Save"}
+              </button>
+              {editing.id && !editing.mine && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() =>
+                    del
+                      ? void run(async () => {
+                          await onShare("access.remove", {
+                            target: editing.id,
+                          });
+                          pass("");
+                          edit(null);
+                        })
+                      : remove(true)
+                  }
+                >
+                  {del
+                    ? zh
+                      ? "确认从账号移除"
+                      : "Confirm removal for account"
+                    : zh
+                      ? "移除设备"
+                      : "Remove device"}
+                </button>
+              )}
+            </div>
           </form>
           {feedback && <p role="alert">{feedback}</p>}
         </Panel>
@@ -301,7 +408,7 @@ export function DeviceGallery({
       </header>
       {err && <p role="alert">{err}</p>}
       <div className="gallery-tabs">
-        {tabs.slice(0, code ? 3 : 1).map((title, i) => (
+        {tabs.map((title, i) => (
           <button key={i} aria-pressed={group === i} onClick={() => filter(i)}>
             {title}{" "}
             <b>
@@ -319,18 +426,13 @@ export function DeviceGallery({
               {pencil(d)}
             </div>
           ))}
-        {code && (
-          <button
-            className="share"
-            onClick={() => {
-              notice("");
-              dialog(true);
-            }}
-          >
-            <IconPlus size={16} />
-            {share}
-          </button>
-        )}
+        <button
+          className="share"
+          onClick={() => begin({ id: "", name: "", last_seen: 0 })}
+        >
+          <IconPlus size={16} />
+          {share}
+        </button>
         <button
           title={zh ? "切换视图" : "Switch view"}
           aria-label={zh ? "切换视图" : "Switch view"}
@@ -351,6 +453,8 @@ export function DeviceGallery({
       <div className={compact ? "devices-grid compact" : "devices-grid"}>
         {shown.map((d) => {
           const online = Date.now() / 1000 - d.last_seen < 15;
+          const caps = access[d.id]?.caps ?? [];
+          const link = route(d.id);
           return (
             <section
               key={d.id}
@@ -369,24 +473,58 @@ export function DeviceGallery({
               <div className="tile-label">
                 <strong title={d.name}>{d.name}</strong>
                 <small>{formatId(d.id)}</small>
+                <select
+                  className="link-choice"
+                  aria-label={zh ? "连接线路" : "Connection route"}
+                  value={link}
+                  onChange={(e) => {
+                    localStorage.setItem(
+                      "nv.link." + self + "." + d.id,
+                      e.target.value,
+                    );
+                    update({ ...routes, [d.id]: e.target.value });
+                  }}
+                >
+                  <option value="direct">P2P</option>
+                  <option value="relay">{zh ? "高速中继" : "Relay"}</option>
+                </select>
               </div>
               <div className="tile-actions">
-                <button
-                  disabled={busy || !online}
-                  className="primary"
-                  onClick={() => onOpen(d.id, false)}
-                >
-                  {online ? connect : zh ? "离线" : "Offline"}
-                </button>
-                <button
-                  disabled={busy}
-                  className="icon-only"
-                  aria-label={zh ? "端口映射" : "Port mapping"}
-                  title={zh ? "端口映射" : "Port mapping"}
-                  onClick={() => onOpen(d.id, true)}
-                >
-                  <Swap />
-                </button>
+                {[
+                  "desktop",
+                  "terminal",
+                  !caps.includes("files") && caps.includes("upload")
+                    ? "upload"
+                    : "files",
+                  "mapping",
+                ].map((k, i) => {
+                  const Icon = [IconMonitor, IconTerminal, IconDownload, Swap][
+                    i
+                  ];
+                  const title = caps.includes(k)
+                    ? labels[k]
+                    : zh
+                      ? "编辑设备以添加有权限的口令"
+                      : "Edit device to add a permitted passcode";
+                  return (
+                    <button
+                      key={k}
+                      disabled={busy || !online || !caps.includes(k)}
+                      title={title}
+                      aria-label={labels[k]}
+                      onClick={() => onAction(d.id, k, link)}
+                    >
+                      <Icon size={18} />
+                      <small>
+                        {
+                          (zh
+                            ? ["桌面", "SSH", "文件", "映射"]
+                            : ["Desk", "SSH", "Files", "Ports"])[i]
+                        }
+                      </small>
+                    </button>
+                  );
+                })}
               </div>
             </section>
           );
@@ -398,61 +536,6 @@ export function DeviceGallery({
             ? "暂无匹配设备，可输入完整 ID 快速连接。"
             : "No matches. Enter a full ID to connect."}
         </section>
-      )}
-      {manage && code && (
-        <Panel title={share} close={() => dialog(false)} busy={saving}>
-          <p>{zh ? "我的账号分享码" : "My account sharing code"}</p>
-          <div className="nvrow">
-            <code style={{ userSelect: "text" }}>{code}</code>
-            <CopyButton value={code} label={zh ? "复制分享码" : "Copy code"} />
-          </div>
-          <p>
-            {zh
-              ? "对方账号下的电脑将看到所选设备。连接仍需口令。"
-              : "All computers on the recipient account will see this device. A password is still required."}
-          </p>
-          <form
-            className="nvrow"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void update("share", { device, code: target.trim() });
-            }}
-          >
-            <select value={device} onChange={(e) => pick(e.target.value)}>
-              {own.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name} · {formatId(d.id)}
-                </option>
-              ))}
-            </select>
-            <input
-              required
-              value={target}
-              placeholder={zh ? "对方的账号分享码" : "Recipient code"}
-              onChange={(e) => setTarget(e.target.value)}
-            />
-            <button className="primary" disabled={saving || !target.trim()}>
-              {zh ? "确认共享" : "Confirm share"}
-            </button>
-          </form>
-          {feedback && <p role="status">{feedback}</p>}
-          {shares.map((g) => (
-            <div key={g.grantId} className="nvrow line">
-              {formatId(g.device)} → {g.name}
-              <button
-                disabled={saving}
-                onClick={() =>
-                  void update("unshare", {
-                    device: g.device,
-                    grantId: g.grantId,
-                  })
-                }
-              >
-                {zh ? "撤销" : "Revoke"}
-              </button>
-            </div>
-          ))}
-        </Panel>
       )}
     </div>
   );

@@ -34,7 +34,7 @@ export default function Automation({zh,devices}:{zh:boolean,devices:{id:string,n
  </section>
  <section><h3>{t("授予设备权限","Device permissions")}</h3>
  <select value={deviceId} onChange={e=>{D(e.target.value);const g=state?.grants.find((item:any)=>item.deviceId===e.target.value);C(g?.caps??[]);F(g?.ports??"");G(g?.entries??"");R(!!g?.routes.includes("relay"));U(!!g?.protocols.includes("udp"))}}><option value="">{t("选择电脑","Choose device")}</option>{devices.map(d=><option value={d.id} key={d.id}>{d.name} · {d.id}</option>)}</select>
- <p>{t("仅本机绑定的 AI 可访问，局域网不可访问 MCP。本人和共享设备默认开放全部功能和端口，无需另行授权。需先手动连接并保存口令。终端与命令权限允许以对端用户身份运行程序。","Only locally bound AI clients have access. Own and shared devices allow all capabilities and ports by default. Connect manually and save the passcode first. Shell access can run programs as the remote user.")}</p>
+ <p>{t("仅本机绑定的 AI 可访问，局域网不可访问 MCP。本人和共享设备默认开放全部功能和端口，无需另行授权。请先在设备卡片验证口令，实际权限受口令限制。终端与命令权限允许以对端用户身份运行程序。","Only locally bound AI clients have access. Own and shared devices allow all capabilities and ports by default. Verify a passcode on the device card. Its scopes limit access. Shell access can run programs as the remote user.")}</p>
  {Object.entries(permissions).map(([k,v])=><label key={k}><input type="checkbox" checked={caps.includes(k)} onChange={e=>C(e.target.checked?[...caps,k]:caps.filter(i=>i!==k))}/>{zh?v:k}</label>)}
  <p><label><input type="checkbox" checked={relay} onChange={e=>R(e.target.checked)}/>{t("除直连外允许中继","Allow relay in addition to P2P")}</label></p>
  {caps.some(c=>["publish","forward","reverse"].includes(c))&&<p><label>{t("服务端口","Service ports")}<input placeholder="8080,9000-9010" value={ports} onChange={e=>F(e.target.value)}/></label><label>{t("入口端口","Entry ports")}<input placeholder="18080" value={entries} onChange={e=>G(e.target.value)}/></label><label><input type="checkbox" checked={udp} onChange={e=>U(e.target.checked)}/>TCP + UDP</label></p>}
@@ -42,7 +42,7 @@ export default function Automation({zh,devices}:{zh:boolean,devices:{id:string,n
  {state?.grants.map((g:any)=><p key={g.deviceId}>{g.deviceId} · {g.implicit?t("默认全开","All enabled by default"):g.caps.join(", ")} · {g.routes.join("/")} {g.ports} / {g.entries}<button onClick={()=>{if(deviceId===g.deviceId){D("");C([])}act("revoke",{deviceId:g.deviceId})}}>{t("关闭此配置的访问","Disable for profile")}</button></p>)}</section>
  <section><h3>{t("会话与映射","Sessions and rules")}</h3>
  {state?.live.map((l:any)=><p key={l.id}>{l.device} · {l.kind}<button onClick={()=>act("takeover",{id:l.id})}>{t("停止","Stop")}</button></p>)}
- {state?.rules.map((r:any)=><p key={r.mappingId}>{r.deviceId} · {r.direction} · {r.entryPort}<button onClick={()=>act("forget",{id:r.mappingId})}>{t("移除规则","Remove rule")}</button></p>)}</section>
+ {state?.rules.map((r:any)=><p key={r.mappingId}>{r.deviceId} · {r.direction} · {r.protocol} {r.servicePort && r.servicePort+" → "}{r.entryPort} {r.web && "HTTP"}<button onClick={()=>act("forget",{id:r.mappingId})}>{t("移除规则","Remove rule")}</button></p>)}</section>
  <section><h3>{t("最近操作","Recent activity")}</h3>{state?.log.map((l:any,i:number)=><p key={i}>{new Date(l.at*1000).toLocaleString()} · {l.device} · {l.tool} · {l.result}</p>)}</section>
  </div>
 }

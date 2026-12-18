@@ -1276,7 +1276,7 @@
   },
   {
     "name": "snv_mapping",
-    "description": "Manage a private TCP or UDP mapping / 双向映射管理",
+    "description": "Map loopback ports in either direction. Set servicePort, entryPort, protocol and optional web for HTTP/1. Both returns two rule IDs. / 双向端口映射，支持网页兼容模式",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1322,6 +1322,22 @@
         },
         "requestId": {
           "type": "string"
+        },
+        "servicePort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "protocol": {
+          "type": "string",
+          "enum": [
+            "tcp",
+            "udp",
+            "both"
+          ]
+        },
+        "web": {
+          "type": "boolean"
         }
       },
       "required": [

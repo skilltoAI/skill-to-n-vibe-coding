@@ -460,3 +460,55 @@ fn subscription_and_ownership() -> Result<()> {
     ensure!(membership::allows(c, "new", "direct").is_err());
     Ok(())
 }
+
+#[test]
+fn paired_inline_mapping_is_private_and_revocable() {
+    let db = setup();
+    let mut d = db.lock().unwrap();
+    let key = format!("v2-{}", &nonce()[..32]);
+    let mut req = json!({"target":"100000002","kind":"forward","entry":8089,"route":"direct","service":"inline:tcp:8080:http","credential":key});
+    let target = json!({"target":"100000002"});
+    assert!(d.call("a", "start", &req).is_err());
+    assert!(d.call("a", "pair", &target).is_err());
+    d.call("b", "status", &json!({"pairVersion":2})).unwrap();
+    let id = d.call("a", "pair", &target).unwrap()["id"].clone();
+    assert!(
+        d.call("a", "pairStep", &json!({"id":id,"phase":0}))
+            .is_err()
+    );
+    for (phase, account) in ["b", "a", "b"].into_iter().enumerate() {
+        d.call(
+            account,
+            "pairStep",
+            &json!({"id":id,"phase":phase,"payload":{"grant":{"id":key}}}),
+        )
+        .unwrap();
+    }
+    assert!(
+        d.call("a", "status", &json!({})).unwrap()["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "100000002")
+    );
+    let r = d.call("a", "start", &req).unwrap();
+    assert_eq!(r["service"]["port"], 8080);
+    assert_eq!(r["service"]["owner"], "100000002");
+    req["kind"] = json!("reverse");
+    req["service"] = json!("inline:udp:8080:raw");
+    assert_eq!(
+        d.call("a", "start", &req).unwrap()["service"]["owner"],
+        "100000001"
+    );
+    d.call("b", "revokeCredential", &json!({"credential":key}))
+        .unwrap();
+    assert!(d.live.is_empty());
+    assert!(d.call("a", "start", &req).is_err());
+    assert!(
+        !d.call("a", "status", &json!({})).unwrap()["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "100000002")
+    );
+}

@@ -4,6 +4,9 @@ version="0.1.0"
 edition="2024"
 
 [dependencies]
+hyper={version="1",features=["client","server","http1"]}
+hyper-util={version="0.1",features=["tokio"]}
+http-body-util="0.1"
 anyhow.workspace=true
 tokio.workspace=true
 serde.workspace=true

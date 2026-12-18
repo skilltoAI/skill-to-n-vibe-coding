@@ -16,3 +16,7 @@ Codex、Claude Code、Cursor 提供用户级 Skill 安装。WorkBuddy 与其他�
 ### 2026-12-18 · 2.1.1 本机 MCP 默认策略
 
 仅本机已绑定客户端可访问。Windows 命名管道拒绝远端，macOS 使用私有 Unix 套接字，不创建 MCP 网络监听。主开关缺省开启，已保存的关闭状态优先。服务端设备列表中的本人设备（mine=1）及共享设备（mine=0）无需另行授权，均默认开放全部 13 项能力、直连与中继、TCP/UDP 端口 1–65535。默认走直连，不自动发布服务或发起连接。仅临时连接、归属未知及本机不继承默认权限。按配置关闭设备会存储禁用记录，明确授权覆盖默认值。会员、封禁、设备口令和服务发布检查继续生效。已验证默认、手动关闭重启保留、归属过滤、共享撤销和权限覆盖，跨机仍需实测。
+
+## 2.2 · MCP与AI自动化
+
+snv_devices 与 snv_capabilities 分别展示本机 permissions、口令范围 credentialScopes 和交集 effectivePermissions。snv_mapping 接受 servicePort、entryPort、protocol 和可选 web。both 返回两条独立规则，旧 serviceId 与 servicePort 互斥。执行时还须验证端口、方向、持久化授权、会员和设备状态。映射监听成功不代表应用可达。禁止 MCP 获取或复制口令。

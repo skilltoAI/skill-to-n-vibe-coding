@@ -139,6 +139,33 @@ pub fn verify(key: &str, challenge: &str, sig: &str) -> Result<()> {
     Ok(())
 }
 pub mod agent;
+pub mod pair;
+pub fn inline_service(src: &str, r: &Request) -> Result<Option<Service>> {
+    let Some(id) = r.service.as_deref().filter(|i| i.starts_with("inline:")) else {
+        return Ok(None);
+    };
+    let parts = id.split(':').collect::<Vec<_>>();
+    ensure!(
+        parts.len() == 4
+            && matches!(parts[1], "tcp" | "udp")
+            && (parts[3] == "raw" || parts[1] == "tcp" && parts[3] == "http")
+    );
+    let port = parts[2].parse::<u16>()?;
+    ensure!(port > 0 && r.entry > 0 && matches!(r.kind.as_str(), "forward" | "reverse"));
+    let (owner, grantee) = if r.kind == "forward" {
+        (r.target.as_str(), src)
+    } else {
+        (src, r.target.as_str())
+    };
+    Ok(Some(Service {
+        id: id.into(),
+        owner: owner.into(),
+        grantee: grantee.into(),
+        port,
+        protocol: parts[1].into(),
+        name: parts[3].into(),
+    }))
+}
 pub mod link;
 pub mod transfer;
 
@@ -147,6 +174,9 @@ pub mod login;
 // Only public slot identifiers travel in tickets. Each slot has its own PAKE secret.
 pub fn credential_allows(slot: &str, kind: &str) -> bool {
     let mapping = matches!(kind, "forward" | "reverse");
+    if let Some(id) = slot.strip_prefix("v2-") {
+        return id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    }
     match slot {
         "" => true,
         "desk" => kind == "desktop",

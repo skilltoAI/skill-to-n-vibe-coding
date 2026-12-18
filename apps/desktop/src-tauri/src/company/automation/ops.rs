@@ -41,11 +41,7 @@ fn cap(k: &str) -> Result<&'static str> {
     })
 }
 fn k_to_cap(k: &str) -> &'static str {
-    if k == "forward" {
-        "forward"
-    } else {
-        "reverse"
-    }
+    if k == "forward" { "forward" } else { "reverse" }
 }
 fn live(x: &Ctx, id: &str) -> Result<Live> {
     let l = LIVE
@@ -103,12 +99,25 @@ async fn connect_peer(x: &Ctx, a: &V) -> Result<V> {
     let mut entry = 0;
     let mut svc = None;
     if !rule.is_empty() {
-        let id = field(a, "serviceId")?;
-        let s = services(&v, d)
-            .into_iter()
-            .find(|s| s["id"] == id)
-            .context("SERVICE_UNAVAILABLE")?;
-        ensure!((s["owner"] == d) == (k == "forward"), "SERVICE_UNAVAILABLE");
+        let s = if !a["servicePort"].is_null() {
+            ensure!(a["serviceId"].is_null(), "AMBIGUOUS_SERVICE");
+            let port = number(a, "servicePort")?;
+            let proto = field(a, "protocol")?;
+            ensure!(
+                matches!(proto, "tcp" | "udp") && (a["web"] != true || proto == "tcp"),
+                "INVALID_PROTOCOL"
+            );
+            let mode = if a["web"] == true { "http" } else { "raw" };
+            json!({"id":format!("inline:{proto}:{port}:{mode}"),"port":port,"protocol":proto})
+        } else {
+            let id = field(a, "serviceId")?;
+            let s = services(&v, d)
+                .into_iter()
+                .find(|s| s["id"] == id)
+                .context("SERVICE_UNAVAILABLE")?;
+            ensure!((s["owner"] == d) == (k == "forward"), "SERVICE_UNAVAILABLE");
+            s
+        };
         entry = number(a, "entryPort")?;
         ensure!(
             has(&g, "protocols", field(&s, "protocol")?)
@@ -120,7 +129,7 @@ async fn connect_peer(x: &Ctx, a: &V) -> Result<V> {
             !persistent || has(&g, "caps", "persistent"),
             "DEVICE_PERMISSION_REQUIRED"
         );
-        svc = Some(id);
+        svc = Some(s);
     }
     if let Some(l) = LIVE
         .lock()
@@ -143,8 +152,19 @@ async fn connect_peer(x: &Ctx, a: &V) -> Result<V> {
         }
     }
     let auth = auth()?;
-    let raw = saved(&peer_key(&auth, d, k)?)?.context("PASSWORD_REQUIRED")?;
-    let (slot, pwd): (String, String) = serde_json::from_str(&raw)?;
+    let spec = match &svc {
+        Some(s) => Some((field(s, "protocol")?, number(s, "port")?)),
+        None => None,
+    };
+    let (slot, pwd) = match access::peer(&auth, d, k, spec) {
+        Ok(pair) => pair,
+        Err(_) if a["serviceId"].is_string() && a["servicePort"].is_null() && svc.is_some() => {
+            let raw = saved(&peer_key(&auth, d, k)?)?.context("PASSWORD_REQUIRED")?;
+            serde_json::from_str(&raw)?
+        }
+        Err(_) => bail!("PASSWORD_REQUIRED"),
+    };
+    let svc = svc.as_ref().map(|s| &s["id"]);
     ensure!(credential_allows(&slot, k), "PASSWORD_REQUIRED");
     let request = serde_json::from_value(
         json!({"target":d,"kind":k,"route":r,"confirm":r=="relay","credential":slot,"service":svc,"entry":entry}),
@@ -188,6 +208,24 @@ async fn connect_peer(x: &Ctx, a: &V) -> Result<V> {
     Ok(info(&l))
 }
 async fn mapping(x: &Ctx, a: &V) -> Result<V> {
+    if a["action"] == "create" && a["protocol"] == "both" {
+        ensure!(a["servicePort"].is_number(), "SERVICE_PORT_REQUIRED");
+        let mut child = a.clone();
+        child["protocol"] = json!("tcp");
+        let tcp = mapping_one(x, &child).await?;
+        child["protocol"] = json!("udp");
+        child["web"] = json!(false);
+        match mapping_one(x, &child).await {
+            Ok(udp) => return Ok(json!({"tcp":tcp,"udp":udp})),
+            Err(e) => {
+                mapping_one(x, &json!({"action":"delete","mappingId":tcp["mappingId"]})).await?;
+                return Err(e);
+            }
+        }
+    }
+    mapping_one(x, a).await
+}
+async fn mapping_one(x: &Ctx, a: &V) -> Result<V> {
     let op = field(a, "action")?;
     if op == "list" {
         return Ok(json!({"rules":list(x,"mapping")?}));
@@ -221,7 +259,10 @@ async fn mapping(x: &Ctx, a: &V) -> Result<V> {
     let result = connect_peer(x, &r).await?;
     r["route"] = result["route"].clone();
     r["revision"] = allowed(x, field(&r, "deviceId")?, "")?["revision"].clone();
-    save(x, "mapping", &id, &r)?;
+    if let Err(e) = save(x, "mapping", &id, &r) {
+        stop_where(|s| s.rule == id && same(x, &s.x)).await;
+        return Err(e);
+    }
     Ok(result)
 }
 pub(super) async fn maintain(app: AppHandle) {
@@ -270,7 +311,9 @@ pub(super) async fn maintain(app: AppHandle) {
                 let Some(d) = r["deviceId"].as_str() else {
                     continue;
                 };
-                if allowed(&x, d, "").map_or(true, |g| g["revision"] != r["revision"]) {
+                if peer(&snapshot(), d).map_or(true, |i| i["online"] != true)
+                    || allowed(&x, d, "").map_or(true, |g| g["revision"] != r["revision"])
+                {
                     continue;
                 }
                 let Ok(id) = field(&r, "mappingId").map(str::to_owned) else {
@@ -433,7 +476,7 @@ async fn group(x: &Ctx, t: &str, a: &V) -> Result<V> {
         }
         return Ok(json!({}));
     }
-    use futures_util::{stream, StreamExt};
+    use futures_util::{StreamExt, stream};
     let peers = items(&g["deviceIds"]).to_vec();
     let mut pending = stream::iter(peers)
         .map(|d| async move {
@@ -569,7 +612,36 @@ pub(super) async fn handle(x: &Ctx, t: &str, a: &V, id: &str) -> Result<V> {
         !x.account.is_empty() && account()? == x.account,
         "LOGIN_REQUIRED"
     );
-    let v = snapshot();
+    let mut v = snapshot();
+    if matches!(
+        t,
+        "snv_devices" | "snv_permissions" | "snv_device" | "snv_capabilities" | "snv_diagnose"
+    ) {
+        access::summary(&auth()?, &mut v)?;
+    }
+    let describe = |i: &mut V, g: &V, d: &str| {
+        i["permissions"] = g["caps"].clone();
+        let access = &v["access"][d];
+        i["credentialScopes"] = access["caps"].clone();
+        i["effectivePermissions"] = json!(
+            items(&g["caps"])
+                .iter()
+                .filter(|c| {
+                    let key = match c.as_str().unwrap_or_default() {
+                        "screen" | "input" | "clipboard.read" | "clipboard.write" => "desktop",
+                        "terminal" | "exec" => "terminal",
+                        "files.read" => "files",
+                        "files.write" | "delete" => "upload",
+                        "forward" | "reverse" | "persistent" => "mapping",
+                        "publish" => return true,
+                        _ => return false,
+                    };
+                    has(access, "caps", key)
+                })
+                .collect::<Vec<_>>()
+        );
+    };
+
     let d = a["deviceId"].as_str().unwrap_or("");
     ensure!(
         db()?.execute(
@@ -593,7 +665,7 @@ pub(super) async fn handle(x: &Ctx, t: &str, a: &V, id: &str) -> Result<V> {
                 if a["scope"].is_string() && a["scope"] != "all" && a["scope"] != i["ownership"] {
                     continue;
                 }
-                i["permissions"] = g["caps"].clone();
+                describe(&mut i, &g, d);
                 i["routes"] = g["routes"].clone();
                 out.push(i)
             }
@@ -602,7 +674,7 @@ pub(super) async fn handle(x: &Ctx, t: &str, a: &V, id: &str) -> Result<V> {
         "snv_device" | "snv_capabilities" | "snv_diagnose" => {
             let g = allowed(x, d, "")?;
             let mut i = peer(&v, d)?;
-            i["permissions"] = g["caps"].clone();
+            describe(&mut i, &g, d);
             i["routes"] = g["routes"].clone();
             i["rttMs"] = V::Null;
             if let Some(sid) = a["sessionId"].as_str() {
@@ -655,7 +727,7 @@ pub(super) async fn handle(x: &Ctx, t: &str, a: &V, id: &str) -> Result<V> {
                 .cloned()
                 .context("SESSION_CLOSED")?;
             let s = live(x, &l.id)?;
-            let bound = s.kind == "forward";
+            let bound = s.kind == "forward" || r["servicePort"].is_number();
             Ok(
                 json!({"route":s.route,"entryPort":r["entryPort"],"listener":if bound{"bound"}else{"unknown"},"reachable":V::Null}),
             )

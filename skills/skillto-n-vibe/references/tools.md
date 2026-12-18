@@ -10,6 +10,8 @@ requestId (string)
 
 ## snv_devices
 
+设备结果包括本机 AI 权限 permissions、已保存口令范围 credentialScopes 及交集 effectivePermissions。连接仍受在线、会员、功能开关、端口和撤权限制。禁止通过 MCP 查看和复制口令。
+
 授权设备列表
 
 scope (all/mine/shared), onlineOnly (boolean), requestId (string)
@@ -166,9 +168,11 @@ deviceId* (string), serviceId* (string), requestId (string)
 
 ## snv_mapping
 
+创建时传 servicePort、entryPort 和 protocol，均限回环地址。web 只转换 TCP 上的明文 HTTP/1 与 WebSocket。both 返回 tcp 和 udp 两条规则，分别用 mappingId 查询、停止和删除。旧 serviceId 与 servicePort 互斥。listener 表示已监听，reachable 为空时未验证业务。
+
 双向映射管理
 
-action* (list/create/start/stop/delete), deviceId (string), mappingId (string), serviceId (string), direction (remote_to_local/local_to_remote), entryPort (integer), route (direct/relay), persistent (boolean), requestId (string)
+action* (list/create/start/stop/delete), deviceId (string), mappingId (string), servicePort (1-65535), protocol (tcp/udp/both), web (boolean), serviceId (string), direction (remote_to_local/local_to_remote), entryPort (integer), route (direct/relay), persistent (boolean), requestId (string)
 
 ## snv_mapping_test
 

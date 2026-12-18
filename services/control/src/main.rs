@@ -1,4 +1,5 @@
 mod membership;
+mod pairing;
 mod relay;
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
@@ -42,6 +43,8 @@ struct Db {
     auth: HashMap<String, Login>,
     challenges: HashMap<String, u64>,
     live: HashMap<String, Live>,
+    pairs: HashMap<String, pairing::Pair>,
+    ready: HashMap<String, bool>,
 }
 fn field<'a>(v: &'a V, k: &str) -> Result<&'a str> {
     let s = v[k].as_str().context("missing field")?;
@@ -85,7 +88,7 @@ fn rows(c: &Connection, q: &str, args: impl rusqlite::Params) -> Result<V> {
 impl Db {
     fn new(sql: Connection, admin: String, cert: String, addr: String) -> Result<Self> {
         let version: i64 = sql.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!((0..=6).contains(&version), "unsupported database version");
+        ensure!((0..=7).contains(&version), "unsupported database version");
         if version == 0 {
             sql.execute_batch(include_str!("../../../migrations/001.sql"))?;
         }
@@ -104,6 +107,9 @@ impl Db {
         if version < 6 {
             sql.execute_batch(include_str!("../../../migrations/006.sql"))?;
         }
+        if version < 7 {
+            sql.execute_batch(include_str!("../../../migrations/007.sql"))?;
+        }
         sql.execute("DELETE FROM device_logins WHERE expires<=unixepoch()", [])?;
         let auth = sql.prepare("SELECT digest,device,l.sub,expires FROM device_logins l JOIN devices d ON d.id=l.device AND d.sub=l.sub JOIN users u ON u.sub=l.sub WHERE NOT EXISTS(SELECT 1 FROM login_denials WHERE (scope='user' AND subject=l.sub) OR (scope='device' AND subject=l.device))")?
             .query_map([], |r| Ok((r.get(0)?, Login {device:r.get(1)?,sub:r.get(2)?,expires:r.get::<_,i64>(3)? as u64})))?
@@ -120,6 +126,8 @@ impl Db {
             auth,
             challenges: HashMap::new(),
             live: HashMap::new(),
+            pairs: HashMap::new(),
+            ready: HashMap::new(),
         })
     }
     fn policy(&self, id: &str) -> Result<(String, u32)> {
@@ -131,6 +139,13 @@ impl Db {
         membership::allows(&self.sql, &sub, &r.route)?;
         let (_, b) = self.policy(&r.target)?;
         r.check(a, b)?;
+        if r.credential.starts_with("v2-") {
+            ensure!(self.sql.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND (sub=?2 OR EXISTS(SELECT 1 FROM paired_access WHERE device=?1 AND recipient=?2 AND credential=?3)))",params![r.target,sub,r.credential],|row|row.get::<_,bool>(0))?,"re-pair required");
+        }
+        if let Some(s) = inline_service(src, r)? {
+            ensure!(r.credential.starts_with("v2-"), "pair required");
+            return Ok(Some(s));
+        }
         if let Some(id) = &r.service {
             let (owner, grantee) = if r.kind == "forward" {
                 (r.target.as_str(), src)
@@ -144,6 +159,7 @@ impl Db {
         }
     }
     fn stop(&mut self, id: &str, reason: &str) -> Result<()> {
+        self.ready.remove(id);
         if let Some(l) = self.live.remove(id) {
             l.stop.send_replace(true);
             self.sql.execute(
@@ -158,6 +174,7 @@ impl Db {
     }
     fn sweep(&mut self) -> Result<()> {
         let ts = now();
+        self.pairs.retain(|_, p| p.until > ts);
         self.challenges.retain(|_, v| *v > ts);
         self.auth.retain(|_, v| v.expires > ts);
         let ids = self
@@ -359,8 +376,8 @@ impl Db {
                 _ => "unknown",
             };
             c.execute(
-                "UPDATE devices SET last_seen=unixepoch(),platform=? WHERE id=?",
-                (platform, id),
+                "UPDATE devices SET last_seen=unixepoch(),platform=?,pair_version=? WHERE id=?",
+                (platform, if v["pairVersion"] == 2 { 2 } else { 0 }, id),
             )?;
             let code = c
                 .query_row(
@@ -394,11 +411,12 @@ impl Db {
                 .collect();
             return Ok(
                 json!({"enabled":true,"cert":self.cert,"relay":self.addr,"id":id,"policy":p,"tickets":tickets,"active":active,
+ "pairVersion":2,"pairRequests":self.pending(id),"pairAccess":rows(c,"SELECT device,credential FROM paired_access WHERE recipient=?",[&user.sub])?,
  "shareCode":code,
  "shares":rows(c,"SELECT s.device,u.name,s.created,s.grant_id AS grantId FROM device_shares s JOIN devices d ON d.id=s.device JOIN users u ON u.sub=s.recipient WHERE d.sub=?", [&user.sub])?,
- "devices":rows(c,"SELECT d.id,d.name,d.last_seen,d.platform,d.sub=?1 AS mine FROM devices d JOIN users u USING(sub)
+ "devices":rows(c,"SELECT d.id,d.name,d.last_seen,d.platform,d.pair_version,d.sub=?1 AS mine FROM devices d JOIN users u USING(sub)
  WHERE d.enabled AND u.enabled AND (d.policy & u.policy & 1) != 0
- AND (d.sub=?1 OR EXISTS(SELECT 1 FROM device_shares s WHERE s.device=d.id AND s.recipient=?1)) ORDER BY d.name,d.id",[&user.sub])?,
+ AND (d.sub=?1 OR EXISTS(SELECT 1 FROM device_shares s WHERE s.device=d.id AND s.recipient=?1) OR EXISTS(SELECT 1 FROM paired_access p WHERE p.device=d.id AND p.recipient=?1)) ORDER BY d.name,d.id",[&user.sub])?,
  "services":rows(c,"SELECT * FROM services WHERE active AND (owner=? OR grantee=?)",(id,id))?,
  "traffic":rows(c,"SELECT * FROM traffic WHERE sub=? ORDER BY month DESC LIMIT 200",[&user.sub])?,
  "membership":membership::current(c,&user.sub)?, "plans":membership::plans(),
@@ -408,6 +426,18 @@ impl Db {
         }
         let (_, p) = self.policy(id)?;
         ensure!(p & LOGIN != 0);
+        if matches!(
+            op,
+            "pair"
+                | "pairStep"
+                | "pairPoll"
+                | "revokeCredential"
+                | "removeSharedDevice"
+                | "mappingReady"
+                | "mappingTest"
+        ) {
+            return self.pair_call(&user, op, v);
+        }
         match op {
             "rename" => {
                 let name = field(v, "name")?.trim();
@@ -500,7 +530,7 @@ impl Db {
                 );
                 let sid = nonce();
                 let expires = now() + 30;
-                c.execute("INSERT INTO sessions(id,payer,src,dst,kind,route,service,entry) VALUES(?,?,?,?,?,?,?,?)",params![sid,user.sub,id,r.target,r.kind,r.route,r.service,r.entry])?;
+                c.execute("INSERT INTO sessions(id,payer,src,dst,kind,route,service,entry,inline_spec) VALUES(?,?,?,?,?,?,?,?,?)",params![sid,user.sub,id,r.target,r.kind,r.route,r.service.as_ref().filter(|i|!i.starts_with("inline:")),r.entry,r.service.as_ref().filter(|i|i.starts_with("inline:"))])?;
                 let a = Ticket {
                     id: sid.clone(),
                     src: id.clone(),

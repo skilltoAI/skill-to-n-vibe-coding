@@ -1,4 +1,6 @@
+mod access;
 pub(crate) mod automation;
+mod disclose;
 use crate::{AppState, config};
 use anyhow::{Context, Result, bail, ensure};
 use network::{link::Channel, transfer::Files, *};
@@ -36,8 +38,9 @@ struct Client {
     temporary: Option<(String, u64)>,
     generation: u64,
     attempts: HashSet<String>,
+    inbound: HashMap<String, String>,
     active: HashMap<String, tokio::task::AbortHandle>,
-    media: HashMap<String,automation::media::Endpoint>,
+    media: HashMap<String, automation::media::Endpoint>,
     files: HashMap<String, Arc<Files>>,
     retry: HashMap<String, u64>,
     error: String,
@@ -147,7 +150,11 @@ fn grant(t: &Ticket, out: bool) -> Result<String> {
     // Include route and cap in the local consent so changing mappings.json cannot authorize charges.
     Ok(hash(&format!(
         "{}-{out}-{}-{}-{}",
-        t.key(),
+        if t.request.credential.starts_with("v2-") {
+            format!("{}:{}", t.key(), t.request.credential)
+        } else {
+            t.key()
+        },
         t.request.route,
         t.request.limit,
         secret("credential-version")?
@@ -159,12 +166,20 @@ fn close_all() {
     for (_, job) in c.active.drain() {
         job.abort();
     }
-    c.files.clear();c.media.clear();
+    c.files.clear();
+    c.media.clear();
+    c.inbound.clear();
     c.temporary = None;
     c.failed = 0;
     config::relays::apply(vec![]);
 }
 async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
+    static TEMP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _reservation = if t.request.temporary {
+        Some(TEMP.try_lock().context("一次性口令正在验证")?)
+    } else {
+        None
+    };
     let (generation, pwd) = {
         let mut c = CLIENT.lock().unwrap();
         ensure!(
@@ -176,14 +191,23 @@ async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
             c.reset_at = now() + 60;
         }
         ensure!(c.failed < 5, "验证过于频繁，请稍后重试");
+        let checked = if t.request.credential.starts_with("v2-") {
+            Some(access::local(&a, &t)?)
+        } else {
+            None
+        };
         let password = if t.request.resume {
             saved(&grant(&t, false)?)?.context("映射授权失效")?
         } else if t.request.temporary {
-            let (pwd, expires) = c.temporary.take().context("无临时口令")?;
+            let (pwd, expires) = c.temporary.clone().context("无临时口令")?;
             ensure!(expires > now());
             pwd
         } else {
-            saved(&slot_key(&t.request.credential)?)?.context("未设置该权限的口令")?
+            if let Some(p) = checked {
+                p
+            } else {
+                saved(&slot_key(&t.request.credential)?)?.context("未设置该权限的口令")?
+            }
         };
         c.failed += 1;
         (c.generation, password)
@@ -211,12 +235,40 @@ async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
         &info,
     )
     .await?;
+    let mut expires = 0;
     {
         let mut c = CLIENT.lock().unwrap();
         ensure!(generation == c.generation);
         c.failed = 0;
+        if t.request.temporary {
+            ensure!(
+                c.temporary
+                    .as_ref()
+                    .is_some_and(|(p, exp)| p == &pwd && *exp > now()),
+                "一次性口令已失效"
+            );
+            expires = c.temporary.take().unwrap().1;
+        }
+        if t.request.credential.starts_with("v2-") {
+            access::local(&a, &t)?;
+        }
     }
-    attach(t, ch, generation,Some(app)).await?;
+    let id = t.id.clone();
+    let inline = inline_service(&t.src, &t.request)?.is_some();
+    let temp = t.request.temporary;
+
+    if let Err(e) = attach(t, ch, generation, Some(app)).await {
+        if temp {
+            let mut c = CLIENT.lock().unwrap();
+            if c.generation == generation && c.temporary.is_none() {
+                c.temporary = Some((pwd, expires))
+            }
+        }
+        return Err(e);
+    }
+    if inline {
+        a.call("mappingReady", &json!({"id":id})).await?;
+    }
     Ok(())
 }
 async fn launch(a: Auth, r: Request, pwd: String, quick: bool) -> Result<V> {
@@ -238,14 +290,39 @@ async fn launch(a: Auth, r: Request, pwd: String, quick: bool) -> Result<V> {
         Ok(ch) => {
             let slot = t.request.credential.clone();
             let id = t.id.clone();
-            let mut result = match attach(t, ch, generation,None).await {
+            let inline = inline_service(&t.src, &t.request)?.is_some();
+            let original = t.request.clone();
+            let mut result = match attach(t, ch, generation, None).await {
                 Ok(v) => v,
                 Err(e) => {
                     let _ = a.call("stop", &json!({"id":id})).await;
                     return Err(e);
                 }
             };
-            if let Some(k) = cache {
+            if inline {
+                let mut ready = false;
+                for _ in 0..12 {
+                    match a.call("mappingTest", &json!({"id":id})).await {
+                        Ok(v) if v["ready"] == true => {
+                            ready = true;
+                            break;
+                        }
+                        Err(_) => break,
+                        _ => tokio::time::sleep(Duration::from_millis(250)).await,
+                    }
+                }
+                if !ready {
+                    let _ = a.call("stop", &json!({"id":id})).await;
+                    if original.remember && !original.resume {
+                        remember(&original, true)?;
+                    }
+                    bail!(
+                        "对端未确认映射就绪，请检查端口占用、口令和服务 / Peer did not confirm mapping"
+                    )
+                }
+                result["ready"] = json!(true);
+            }
+            if let Some(k) = cache.filter(|_| !slot.starts_with("v2-")) {
                 if store(&k, &serde_json::to_string(&(slot, pwd))?).is_err() {
                     result["cacheFailed"] = json!(true);
                 }
@@ -270,7 +347,7 @@ async fn launch(a: Auth, r: Request, pwd: String, quick: bool) -> Result<V> {
         }
     }
 }
-async fn attach(t: Ticket, ch: Channel, generation: u64, host:Option<AppHandle>) -> Result<V> {
+async fn attach(t: Ticket, ch: Channel, generation: u64, host: Option<AppHandle>) -> Result<V> {
     let out = ch.outgoing;
     let id = t.id.clone();
     let kind = t.request.kind.as_str();
@@ -334,7 +411,21 @@ async fn attach(t: Ticket, ch: Channel, generation: u64, host:Option<AppHandle>)
     let write = kind == "upload";
     let files = matches!(kind, "files" | "upload");
     let relay = ret["server"].as_str().map(String::from);
-    if media && out && ret["extension"]==true {c.media.insert(id.clone(),automation::media::Endpoint::new(&ch));}
+    if media && out && ret["extension"] == true {
+        c.media
+            .insert(id.clone(), automation::media::Endpoint::new(&ch));
+    }
+    let http = if !out && kind == "forward" || out && kind == "reverse" {
+        t.service
+            .as_ref()
+            .filter(|s| s.id.starts_with("inline:") && s.name == "http")
+            .map(|_| t.request.entry)
+    } else {
+        None
+    };
+    if !out {
+        c.inbound.insert(id.clone(), t.request.credential.clone());
+    }
     let sid = id.clone();
     let job = tokio::spawn(async move {
         let r: Result<()> = async {
@@ -355,7 +446,7 @@ async fn attach(t: Ticket, ch: Channel, generation: u64, host:Option<AppHandle>)
             } else if datagram {
                 agent::udp(&ch, socket, port).await
             } else {
-                agent::tcp(&ch, listener, port).await
+                agent::tcp_mode(&ch, listener, port,http).await
             }
         }
         .await;
@@ -365,8 +456,10 @@ async fn attach(t: Ticket, ch: Channel, generation: u64, host:Option<AppHandle>)
             config::relays::apply(list);
         }
         let mut c = CLIENT.lock().unwrap();
-        c.media.remove(&sid);c.files.remove(&sid);
+        c.media.remove(&sid);
+        c.files.remove(&sid);
         c.active.remove(&sid);
+        c.inbound.remove(&sid);
         if let Err(e) = r {
             c.error = format!("传输通道已关闭 · {e:#}");
         }
@@ -375,6 +468,8 @@ async fn attach(t: Ticket, ch: Channel, generation: u64, host:Option<AppHandle>)
     Ok(ret)
 }
 async fn poll(app: AppHandle, mut a: Auth) {
+    let mut pending = HashMap::new();
+    let _ = access::init(&a);
     let mut last = now();
     loop {
         if CLIENT
@@ -387,7 +482,10 @@ async fn poll(app: AppHandle, mut a: Auth) {
             break;
         }
         let res = a
-            .call("status", &json!({"platform":std::env::consts::OS}))
+            .call(
+                "status",
+                &json!({"platform":std::env::consts::OS,"pairVersion":2}),
+            )
             .await;
         if CLIENT
             .lock()
@@ -403,6 +501,14 @@ async fn poll(app: AppHandle, mut a: Auth) {
             let tickets: Vec<Ticket> =
                 serde_json::from_value(status["tickets"].take()).unwrap_or_default();
             let enabled = status["enabled"] == true;
+            if let Some(rows) = status["sessions"].as_array_mut() {
+                for s in rows {
+                    if s["inline_spec"].is_string() {
+                        s["service"] = s["inline_spec"].take();
+                    }
+                }
+            }
+            let requests = status["pairRequests"].take();
             {
                 let mut c = CLIENT.lock().unwrap();
                 if c.offline {
@@ -432,9 +538,32 @@ async fn poll(app: AppHandle, mut a: Auth) {
                 });
             }
             if enabled {
+                let _ = access::poll(&a, requests, &mut pending).await;
                 for item in mappings().unwrap_or_default() {
-                    let plan=CLIENT.lock().unwrap().snapshot["membership"]["plan"].as_str().unwrap_or("").to_owned();
-                    if plan!="relay" && !(plan=="direct" && item.route=="direct"){ continue; }
+                    if !CLIENT.lock().unwrap().snapshot["devices"]
+                        .as_array()
+                        .is_some_and(|ds| {
+                            ds.iter().any(|d| {
+                                d["id"] == item.target
+                                    && now().saturating_sub(d["last_seen"].as_u64().unwrap_or(0))
+                                        < 15
+                            })
+                        })
+                    {
+                        continue;
+                    }
+                    if item.credential.starts_with("v2-")
+                        && !access::available(&a, &item.target, &item.credential).unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    let plan = CLIENT.lock().unwrap().snapshot["membership"]["plan"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned();
+                    if plan != "relay" && !(plan == "direct" && item.route == "direct") {
+                        continue;
+                    }
                     let key = serde_json::to_string(&item).unwrap();
                     let retry = {
                         let mut c = CLIENT.lock().unwrap();
@@ -442,6 +571,8 @@ async fn poll(app: AppHandle, mut a: Auth) {
                             sessions.iter().any(|s| {
                                 s["ended"].is_null()
                                     && s["src"] == c.snapshot["id"]
+                                    && s["dst"] == item.target
+                                    && s["kind"] == item.kind
                                     && s["entry"] == item.entry
                                     && s["service"] == json!(item.service)
                             })
@@ -456,9 +587,7 @@ async fn poll(app: AppHandle, mut a: Auth) {
                     if retry && item.resume && item.remember {
                         let a = a.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = launch(a, item, String::new(), false).await {
-                                CLIENT.lock().unwrap().error = e.to_string();
-                            }
+                            let _ = launch(a, item, String::new(), false).await;
                         });
                     }
                 }
@@ -496,7 +625,12 @@ pub async fn company(
     dispatch(app, &op, data).await.map_err(|e| e.to_string())
 }
 async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
-    if op.starts_with("ai.") { return automation::ui(&app,op,data).await; }
+    if let Some(action) = op.strip_prefix("access.") {
+        return access::dispatch(action, data).await;
+    }
+    if op.starts_with("ai.") {
+        return automation::ui(&app, op, data).await;
+    }
     match op {
         "status" => {
             let mut c = CLIENT.lock().unwrap();
@@ -531,8 +665,12 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
                 }
             }
             s["slots"] = json!(slots);
+            if let Some(a) = &c.auth {
+                access::summary(a, &mut s)?;
+            }
             s["root"] = json!(root()?);
             s["saved"] = json!(mappings()?);
+            s["tempActive"] = json!(c.temporary.as_ref().is_some_and(|(_, exp)| *exp > now()));
             s["local"] = json!(c.active.keys().collect::<Vec<_>>());
             Ok(s)
         }
@@ -561,10 +699,22 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
         }
         "share" | "unshare" | "rename" | "quote" => auth()?.call(op, &data).await,
         "checkout" => {
-            let response=auth()?.call("checkout",&data).await?;
-            let raw=field(&response,"checkout_url")?;
-            let url=tauri::Url::parse(raw)?;
-            ensure!(url.scheme()=="https" && matches!(url.host_str(),Some("www.skillto.ai"|"skillto.ai"|"checkout.stripe.com"|"www.creem.io"|"creem.io")));
+            let response = auth()?.call("checkout", &data).await?;
+            let raw = field(&response, "checkout_url")?;
+            let url = tauri::Url::parse(raw)?;
+            ensure!(
+                url.scheme() == "https"
+                    && matches!(
+                        url.host_str(),
+                        Some(
+                            "www.skillto.ai"
+                                | "skillto.ai"
+                                | "checkout.stripe.com"
+                                | "www.creem.io"
+                                | "creem.io"
+                        )
+                    )
+            );
             open::that(url.as_str())?;
             Ok(json!({}))
         }
@@ -623,7 +773,20 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
             Ok(json!({"code":pwd}))
         }
         "start" => {
-            let r: Request = serde_json::from_value(data["request"].clone())?;
+            let mut r: Request = serde_json::from_value(data["request"].clone())?;
+            if data["autoCredential"] == true && !r.temporary {
+                let a = auth()?;
+                let svc = inline_service(field(&a.session, "id")?, &r)?;
+                let (id, pwd) = access::peer(
+                    &a,
+                    &r.target,
+                    &r.kind,
+                    svc.as_ref().map(|s| (s.protocol.as_str(), s.port)),
+                )?;
+                r.credential = id;
+                ensure!(!r.resume);
+                return launch(a, r, pwd, false).await;
+            }
             ensure!(!r.resume);
             let a = auth()?;
             ensure!(

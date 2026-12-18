@@ -1,5 +1,6 @@
 //! Loopback-only TCP and UDP service bridges. The service endpoint always resolves
 //! the saved local publication, never a destination supplied by a remote peer.
+mod web;
 use super::{link::*, *};
 use anyhow::Context;
 use std::{
@@ -18,10 +19,16 @@ fn local(port: u16) -> SocketAddr {
 }
 pub fn ports(t: &Ticket, outgoing: bool, published: &[Service]) -> Result<(bool, bool, u16)> {
     let s = t.service.as_ref().context("publication missing")?;
+    if s.id.starts_with("inline:") {
+        ensure!(
+            t.request.credential.starts_with("v2-")
+                && inline_service(&t.src, &t.request)?.as_ref() == Some(s)
+        );
+    }
     let entry = outgoing == (t.request.kind == "forward");
     ensure!(t.request.service.as_ref() == Some(&s.id));
     ensure!(matches!(s.protocol.as_str(), "tcp" | "udp"));
-    if !entry {
+    if !entry && !s.id.starts_with("inline:") {
         ensure!(published.contains(s), "unpublished service");
     }
     Ok((
@@ -31,13 +38,12 @@ pub fn ports(t: &Ticket, outgoing: bool, published: &[Service]) -> Result<(bool,
     ))
 }
 async fn bridge(
-    socket: TcpStream,
+    socket: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     (mut tx, mut rx): Stream,
     keys: Arc<Keys>,
     id: u64,
 ) -> Result<()> {
-    socket.set_nodelay(true)?;
-    let (mut r, mut w) = socket.into_split();
+    let (mut r, mut w) = tokio::io::split(socket);
     let upload = async {
         let mut buf = vec![0; 65536];
         for seq in 0..u64::MAX {
@@ -65,6 +71,14 @@ async fn bridge(
     Ok(())
 }
 pub async fn tcp(ch: &Channel, listener: Option<TcpListener>, port: u16) -> Result<()> {
+    tcp_mode(ch, listener, port, None).await
+}
+pub async fn tcp_mode(
+    ch: &Channel,
+    listener: Option<TcpListener>,
+    port: u16,
+    http_entry: Option<u16>,
+) -> Result<()> {
     let mut jobs = JoinSet::new();
     let mut counter = 0u64;
     loop {
@@ -87,7 +101,12 @@ pub async fn tcp(ch: &Channel, listener: Option<TcpListener>, port: u16) -> Resu
         let (socket,stream)=job?;counter+=1;ensure!(counter<u32::MAX as u64);
         jobs.spawn(async move{
         let tcp=match socket{Some(t)=>t,None=>TcpStream::connect(local(port)).await?};
-        bridge(tcp,stream,keys,counter).await
+        tcp.set_nodelay(true)?;
+        if let Some(entry)=http_entry{
+            let (tunnel,proxy)=tokio::io::duplex(65536);
+            tokio::try_join!(bridge(tunnel,stream,keys,counter),web::serve(proxy,tcp,entry,port))?;
+            Ok(())
+        }else{bridge(tcp,stream,keys,counter).await}
         });
         }
         }
