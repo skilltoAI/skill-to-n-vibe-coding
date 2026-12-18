@@ -512,3 +512,94 @@ fn paired_inline_mapping_is_private_and_revocable() {
             .any(|r| r["id"] == "100000002")
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pairing_to_web_mapping() -> Result<()> {
+    let db = setup();
+    let (ep, cert) = link::endpoint("127.0.0.1:0".parse()?)?;
+    let addr = ep.local_addr()?;
+    tokio::spawn(relay::serve(ep, db.clone()));
+    let credential = format!("v2-{}", &nonce()[..32]);
+    let pass = nonce();
+    {
+        let mut d = db.lock().unwrap();
+        d.call("b", "status", &json!({"pairVersion":2}))?;
+        let pair_id = d.call("a", "pair", &json!({"target":"100000002"}))?;
+        let id = pair_id["id"].as_str().unwrap();
+        let grant = json!({"id":credential,"caps":["mapping"],"enabled":true,"protocols":["tcp"],"ports":"1-65535"});
+        let (host, q) = network::pair::challenge(id, vec![(pass.clone(), grant.clone())])?;
+        d.call("b", "pairStep", &json!({"id":id,"phase":0,"payload":q}))?;
+        let response = d.call("a", "pairPoll", &pair_id)?;
+        let (controller, proof) = network::pair::answer(id, &pass, &response["payload"])?;
+        d.call("a", "pairStep", &json!({"id":id,"phase":1,"payload":proof}))?;
+        let inbox = d.call("b", "status", &json!({"pairVersion":2}))?;
+        let proof = host.finish(&inbox["pairRequests"][0]["payload"])?;
+        d.call("b", "pairStep", &json!({"id":id,"phase":2,"payload":proof}))?;
+        assert_eq!(
+            controller.confirm(&d.call("a", "pairPoll", &pair_id)?["payload"])?,
+            grant
+        );
+    }
+    for route in ["direct", "relay"] {
+        for reverse in [true, false] {
+            let app = TcpListener::bind("127.0.0.1:0").await?;
+            let input = TcpListener::bind("127.0.0.1:0").await?;
+            let service = app.local_addr()?;
+            let entry = input.local_addr()?;
+            let request = json!({"target":"100000002","kind":if reverse{"reverse"}else{"forward"},"credential":credential,"service":format!("inline:tcp:{}:http",service.port()),"entry":entry.port(),"route":route,"confirm":route=="relay"});
+            let (a, b) = {
+                let mut d = db.lock().unwrap();
+                let a: Ticket = serde_json::from_value(d.call("a", "start", &request)?)?;
+                let b = d.live[&a.id].b.clone();
+                (a, b)
+            };
+            assert_eq!(agent::ports(&a, true, &[])?.0, !reverse);
+            assert_eq!(agent::ports(&b, false, &[])?.0, reverse);
+            let (x, y) = tokio::try_join!(
+                link::bounded(addr, &cert, &a, true, &pass, b""),
+                link::bounded(addr, &cert, &b, false, &pass, b"")
+            )?;
+            let (listener, server) = if reverse { (y, x) } else { (x, y) };
+            let check = json!({"id":a.id});
+            {
+                let mut d = db.lock().unwrap();
+                assert_eq!(d.call("a", "mappingTest", &check)?["ready"], false);
+                assert!(d.call("a", "mappingReady", &check).is_err());
+                d.call("b", "mappingReady", &check)?;
+                assert_eq!(d.call("a", "mappingTest", &check)?["ready"], true);
+            }
+            let run = async {
+                let mut user = TcpStream::connect(entry).await?;
+                user.write_all(format!("GET / HTTP/1.1\r\nHost: {entry}\r\nOrigin: http://{entry}\r\nConnection: close\r\n\r\n").as_bytes()).await?;
+                let (mut backend, _) = app.accept().await?;
+                let mut buf = [0; 4096];
+                let mut n = 0;
+                while !buf[..n].ends_with(b"\r\n\r\n") {
+                    let len = backend.read(&mut buf[n..]).await?;
+                    assert!(len > 0);
+                    n += len;
+                }
+                let headers = std::str::from_utf8(&buf[..n])?.to_ascii_lowercase();
+                assert!(headers.contains(&format!("host: {service}")));
+                assert!(headers.contains(&format!("origin: http://{service}")));
+                backend.write_all(format!("HTTP/1.1 302 Found\r\nLocation: http://{service}/login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await?;
+                backend.shutdown().await?;
+                let mut response = String::new();
+                user.read_to_string(&mut response).await?;
+                assert!(
+                    response
+                        .to_ascii_lowercase()
+                        .contains(&format!("location: http://{entry}/login"))
+                );
+                Ok::<_, anyhow::Error>(())
+            };
+            tokio::select! {
+                r=timeout(Duration::from_secs(8),run)=>r??,
+                r=agent::tcp(&listener,Some(input),0)=>panic!("listener: {r:?}"),
+                r=agent::tcp_mode(&server,None,service.port(),Some(entry.port()))=>panic!("service: {r:?}"),
+            }
+            db.lock().unwrap().stop(&a.id, "test")?;
+        }
+    }
+    Ok(())
+}

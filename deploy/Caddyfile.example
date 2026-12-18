@@ -1,5 +1,5 @@
 network.example.org {
-  @control path /api/v1/challenge /api/v1/login /api/v1/logout /api/v1/status /api/v1/publish /api/v1/unpublish /api/v1/start /api/v1/stop /api/v1/rename /api/v1/share /api/v1/unshare /api/v1/quote /api/v1/checkout /health
+  @control path /api/v1/challenge /api/v1/login /api/v1/logout /api/v1/status /api/v1/publish /api/v1/unpublish /api/v1/start /api/v1/stop /api/v1/rename /api/v1/share /api/v1/unshare /api/v1/quote /api/v1/checkout /api/v1/pair /api/v1/pairStep /api/v1/pairPoll /api/v1/removeSharedDevice /api/v1/revokeCredential /api/v1/mappingReady /api/v1/mappingTest /health
   handle @control {
     header Cache-Control "no-store"
     reverse_proxy 127.0.0.1:8844

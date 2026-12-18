@@ -2,9 +2,9 @@
 
 开发前必读 [技术规范](技术规范.md) 和 [项目协作要求](AGENTS.md)。重要变更须同步更新总规范与相关子规范。
 
-[下载 0.4.7 RC1 预发布版](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/tag/v0.4.7-rc.1) · [Windows x64](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/download/v0.4.7-rc.1/skillto-n-vibe_0.4.7_x64-setup.exe) · [Mac Apple Silicon](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/download/v0.4.7-rc.1/skillto-n-vibe-macos-arm64.dmg) · [Mac Intel](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/download/v0.4.7-rc.1/skillto-n-vibe-macos-x64.dmg) · [Linux x64 服务端](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/download/v0.4.7-rc.1/skillto-n-vibe-linux-x64.tar.gz)
+[下载最新版](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/latest) · [设备配对与端口映射](docs/skillto-n-vibe.md#使用) · [MCP 工具](docs/skillto-n-vibe-MCP-36-Tools-zh-CN.md)
 
-首次升级请在两端重新登录。Windows 安装包未签名，macOS 安装包未经 Apple 公证。请核对下方验证记录中的 SHA-256。
+使用新版配对及直接填端口功能时，请同时更新两端。Windows x64 安装包未签名，macOS 仅提供 Apple Silicon 版本，未经 Apple 公证。请核对同版发布附件 SHA256SUMS.txt。
 
 基于 Airhand v0.4.7 的 Windows 和 macOS 个人远控 V2，提供远程桌面、远程终端、文件传输及双向 TCP/UDP 端口映射。P2P 与授权中继按业务独立选择。
 
