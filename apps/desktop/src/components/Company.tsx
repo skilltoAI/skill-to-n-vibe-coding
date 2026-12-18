@@ -1,3 +1,4 @@
+import Automation from "./Automation";
 import { useEffect, useState } from "react";
 import {
   DeviceGallery,
@@ -81,7 +82,7 @@ const cnScopes: Record<string, string> = {
   map: "仅端口映射",
   both: "桌面与端口映射",
 };
-function ready(server: string) {
+export function ready(server: string) {
   return new Promise<void>((resolve, reject) => {
     const check = () => {
       const r = store.get().servers.find((x) => x.server === server);
@@ -110,7 +111,7 @@ const navIcons = [
   IconDownload,
   IconBolt,
   IconShield,
-  IconHistory,
+  IconHistory, IconBolt,
 ];
 const cnMenus = [
   "我的设备",
@@ -119,7 +120,7 @@ const cnMenus = [
   "文件管理",
   "会员中心",
   "安全中心",
-  "最近连接",
+  "最近连接","AI 授权",
 ];
 const cnKinds: Record<string, string> = {
   desktop: "远程桌面",
@@ -159,6 +160,7 @@ export function Company() {
         map: "Mappings",
         both: "Desktop and mappings",
       };
+  useEffect(()=>{const open=()=>tab(7);window.addEventListener("snv-panel",open);return ()=>window.removeEventListener("snv-panel",open)},[]);
   const menus = zh
     ? cnMenus
     : [
@@ -168,7 +170,7 @@ export function Company() {
         "File transfer",
         "Membership",
         "Security",
-        "Recent",
+        "Recent","AI access",
       ];
   const [panel, setPanel] = useState(false);
   const [quick, setQuick] = useState(false);
@@ -710,7 +712,7 @@ export function Company() {
   return (
     <div className="nv">
       <aside>
-        {[0, 6, 1, 2, 3, 4, 5].map((i) => {
+        {[0, 6, 1, 2, 3, 7, 4, 5].map((i) => {
           const m = menus[i];
           const Icon = navIcons[i];
           return (
@@ -820,7 +822,7 @@ export function Company() {
               </button>
             </div>
           </section>
-        ) : page === 5 ? (
+        ) : page === 7 ? <Automation zh={zh} devices={peers}/> : page === 5 ? (
           <>
             <section>
               <h3>{zh ? "独立访问口令" : "Access passwords"}</h3>

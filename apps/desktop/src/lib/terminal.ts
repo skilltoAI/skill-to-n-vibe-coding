@@ -187,6 +187,7 @@ export class TerminalSession {
   /** 接回终端用的凭证（对方开好时给的） */
   private token: string | null = null;
   /** 交给 xterm 的输出到了哪里（下一个字节的位置）：接回终端时从这里接着要 */
+  aiLog = ""; aiOffset = 0; aiSend(data:string){this.input(data)}
   private received = 0;
   /** 新屏幕重放到这里之前的输出时，不能把旧的终端查询再答一次。 */
   private replay = 0;
@@ -519,6 +520,7 @@ export class TerminalSession {
       case "terminalOutput": {
         if (ev.term !== this.termId) return;
         this.received += ev.bytes;
+        this.aiOffset += ev.data.length; this.aiLog=(this.aiLog+ev.data).slice(-65536);
         const end = this.received;
         this.term.write(ev.data, () => {
           if (this.disposed || this.termId !== ev.term) return;

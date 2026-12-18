@@ -15,3 +15,5 @@
 /apps/desktop/src-tauri/gen/
 /apps/desktop/src-tauri/windows/usbip/*.exe
 /apps/desktop/src-tauri/windows/usbip/*.nsh
+
+/apps/desktop/src-tauri/binaries/snv-mcp-*

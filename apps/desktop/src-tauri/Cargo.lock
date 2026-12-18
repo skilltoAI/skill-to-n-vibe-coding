@@ -4689,7 +4689,7 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
 name = "skillto-n-vibe"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "airhand-dock",
  "airhand-link",
@@ -4735,11 +4735,13 @@ dependencies = [
  "png",
  "quinn",
  "rand 0.9.5",
+ "rusqlite",
  "rustix",
  "semver",
  "serde",
  "serde_json",
  "sha2",
+ "snv-ipc",
  "tauri",
  "tauri-build",
  "tempfile",
@@ -4755,6 +4757,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "windows",
  "windows-core",
+ "windows-sys 0.61.2",
  "winreg",
  "x11rb",
  "xkbcommon",
@@ -4788,6 +4791,20 @@ dependencies = [
  "rustc_version",
  "sha2",
  "subtle",
+]
+
+[[package]]
+name = "snv-ipc"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "hex",
+ "hmac",
+ "rand 0.9.5",
+ "serde_json",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]

@@ -1,3 +1,4 @@
+import {aiServers} from "./aiServers"
 // 远程会话：输入采集 + 光标同步 + 自动重连；画面和声音在控制台的 Worker 里解码、绘制（见 console.ts）。
 //
 // 性能要点：
@@ -366,6 +367,7 @@ export class RemoteSession implements GamepadTarget {
     extension?: ExtensionChoice,
   ) {
     this.server = target.server;
+    if (aiServers.has(target.server)) this.clipboardSync = this.gamepadEnabled = false;
     this.link = target.link;
     this.initialMode = this.mode = mode;
     if (mode === "extension") {
@@ -2076,6 +2078,8 @@ export class RemoteSession implements GamepadTarget {
 
   focus() { this.input.focus(); }
   private releaseAll() { this.input.releaseAll(); }
+  aiScreens(){return this.canvases}
+  aiInput(events: InputEvent[]){if(!this.viewOnly && this.state==="live")this.enqueue(events,true)}
   private enqueue(events: InputEvent[], urgent: boolean) { this.input.enqueue(events, urgent); }
 }
 

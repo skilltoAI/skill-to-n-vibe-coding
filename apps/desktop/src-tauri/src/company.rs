@@ -1,3 +1,4 @@
+pub(crate) mod automation;
 use crate::{AppState, config};
 use anyhow::{Context, Result, bail, ensure};
 use network::{link::Channel, transfer::Files, *};
@@ -36,6 +37,7 @@ struct Client {
     generation: u64,
     attempts: HashSet<String>,
     active: HashMap<String, tokio::task::AbortHandle>,
+    media: HashMap<String,automation::media::Endpoint>,
     files: HashMap<String, Arc<Files>>,
     retry: HashMap<String, u64>,
     error: String,
@@ -157,7 +159,7 @@ fn close_all() {
     for (_, job) in c.active.drain() {
         job.abort();
     }
-    c.files.clear();
+    c.files.clear();c.media.clear();
     c.temporary = None;
     c.failed = 0;
     config::relays::apply(vec![]);
@@ -195,7 +197,7 @@ async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
             ensure!(h.remote_terminal == Some(true), "本机未开启终端")
         }
         serde_json::to_vec(
-            &json!({"code":format!("{:06}",h.code.context("本机未就绪")?),"pairing":h.pairing.as_ref().context("配对未就绪")?,"fingerprint":server.fingerprint}),
+            &json!({"automationV1":true,"code":format!("{:06}",h.code.context("本机未就绪")?),"pairing":h.pairing.as_ref().context("配对未就绪")?,"fingerprint":server.fingerprint}),
         )?
     } else {
         Vec::new()
@@ -214,7 +216,7 @@ async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
         ensure!(generation == c.generation);
         c.failed = 0;
     }
-    attach(t, ch, generation).await?;
+    attach(t, ch, generation,Some(app)).await?;
     Ok(())
 }
 async fn launch(a: Auth, r: Request, pwd: String, quick: bool) -> Result<V> {
@@ -236,7 +238,7 @@ async fn launch(a: Auth, r: Request, pwd: String, quick: bool) -> Result<V> {
         Ok(ch) => {
             let slot = t.request.credential.clone();
             let id = t.id.clone();
-            let mut result = match attach(t, ch, generation).await {
+            let mut result = match attach(t, ch, generation,None).await {
                 Ok(v) => v,
                 Err(e) => {
                     let _ = a.call("stop", &json!({"id":id})).await;
@@ -268,7 +270,7 @@ async fn launch(a: Auth, r: Request, pwd: String, quick: bool) -> Result<V> {
         }
     }
 }
-async fn attach(t: Ticket, ch: Channel, generation: u64) -> Result<V> {
+async fn attach(t: Ticket, ch: Channel, generation: u64, host:Option<AppHandle>) -> Result<V> {
     let out = ch.outgoing;
     let id = t.id.clone();
     let kind = t.request.kind.as_str();
@@ -292,7 +294,7 @@ async fn attach(t: Ticket, ch: Channel, generation: u64) -> Result<V> {
             });
             config::relays::apply(relays);
             socket = Some(local);
-            ret = json!({"id":id,"code":info["code"],"pairing":info["pairing"],"server":addr});
+            ret = json!({"id":id,"extension":info["automationV1"],"code":info["code"],"pairing":info["pairing"],"server":addr});
         } else {
             port = config::link().server.parse::<SocketAddr>()?.port();
         }
@@ -332,6 +334,7 @@ async fn attach(t: Ticket, ch: Channel, generation: u64) -> Result<V> {
     let write = kind == "upload";
     let files = matches!(kind, "files" | "upload");
     let relay = ret["server"].as_str().map(String::from);
+    if media && out && ret["extension"]==true {c.media.insert(id.clone(),automation::media::Endpoint::new(&ch));}
     let sid = id.clone();
     let job = tokio::spawn(async move {
         let r: Result<()> = async {
@@ -345,10 +348,10 @@ async fn attach(t: Ticket, ch: Channel, generation: u64) -> Result<V> {
                     f.serve(&transfer::root(&root()?)?).await
                 }
             } else if media {
-                agent::udp_guarded(&ch, socket, port, move |p| {
-                    airhand_link::enterprise::grant(p, term)
-                })
-                .await
+                let session=Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let track=session.clone();
+                let stream=agent::udp_guarded(&ch,socket,port, move |p|airhand_link::enterprise::grant_tracked(p,term,track.clone()));
+                if let Some(app)=host{tokio::select!{v=stream=>v,v=automation::media::serve(&app,&ch,term,session)=>v}}else{stream.await}
             } else if datagram {
                 agent::udp(&ch, socket, port).await
             } else {
@@ -362,7 +365,7 @@ async fn attach(t: Ticket, ch: Channel, generation: u64) -> Result<V> {
             config::relays::apply(list);
         }
         let mut c = CLIENT.lock().unwrap();
-        c.files.remove(&sid);
+        c.media.remove(&sid);c.files.remove(&sid);
         c.active.remove(&sid);
         if let Err(e) = r {
             c.error = format!("传输通道已关闭 · {e:#}");
@@ -493,6 +496,7 @@ pub async fn company(
     dispatch(app, &op, data).await.map_err(|e| e.to_string())
 }
 async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
+    if op.starts_with("ai.") { return automation::ui(&app,op,data).await; }
     match op {
         "status" => {
             let mut c = CLIENT.lock().unwrap();

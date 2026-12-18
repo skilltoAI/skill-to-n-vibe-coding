@@ -3,7 +3,9 @@ use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
 };
-static PORTS: LazyLock<Mutex<HashMap<u16, bool>>> = LazyLock::new(Default::default);
+use std::sync::{Arc,atomic::{AtomicU64,Ordering}};
+type Link=(bool,Arc<AtomicU64>);
+static PORTS: LazyLock<Mutex<HashMap<u16, Link>>> = LazyLock::new(Default::default);
 static SESSIONS: LazyLock<Mutex<HashMap<u64, bool>>> = LazyLock::new(Default::default);
 pub struct Admission(u16);
 impl Drop for Admission {
@@ -12,11 +14,15 @@ impl Drop for Admission {
     }
 }
 pub fn grant(port: u16, terminal: bool) -> Admission {
-    PORTS.lock().unwrap().insert(port, terminal);
+    grant_tracked(port,terminal,Arc::default())
+}
+pub fn grant_tracked(port:u16,terminal:bool,session:Arc<AtomicU64>)->Admission{
+    PORTS.lock().unwrap().insert(port,(terminal,session));
     Admission(port)
 }
 pub fn register(id: u64, port: u16) {
-    if let Some(mode) = PORTS.lock().unwrap().get(&port).copied() {
+    if let Some((mode,live)) = PORTS.lock().unwrap().get(&port).cloned() {
+        live.store(id,Ordering::Release);
         SESSIONS.lock().unwrap().insert(id, mode);
     }
 }

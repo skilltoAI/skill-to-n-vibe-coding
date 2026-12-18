@@ -1,3 +1,4 @@
+import { mountAI } from "./lib/automation";
 import { lazy, Suspense, useEffect, useRef } from "react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { GridView } from "./components/GridView";
@@ -56,6 +57,7 @@ function shortcut(e: KeyboardEvent): boolean {
 }
 
 function Main() {
+  useEffect(mountAI, []);
   const view = useStore((s) => s.view);
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);

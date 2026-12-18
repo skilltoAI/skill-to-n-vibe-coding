@@ -204,7 +204,13 @@ impl Files {
                 Some("download") if !self.write => transmit(&mut s, dir, name).await,
                 Some("upload") if self.write => receive(&mut s, dir, name).await,
                 _ => match file_op(dir, &req, self.write) {
-                    Ok((v, _)) => s.say(v).await.map(|_| V::Null),
+                    Ok((mut v, bytes)) => {
+                        if req["op"] == "read" {
+                            v["text"] = json!(String::from_utf8_lossy(&bytes[..bytes.len().min(16384)]));
+                            v["truncated"] = json!(bytes.len()>16384);
+                        }
+                        s.say(v).await.map(|_| V::Null)
+                    },
                     Err(e) => Err(e),
                 },
             };

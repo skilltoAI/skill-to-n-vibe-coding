@@ -1,0 +1,1754 @@
+[
+  {
+    "name": "snv_status",
+    "description": "Client, login and membership status / 客户端登录及会员状态",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_devices",
+    "description": "List authorized devices / 授权设备列表",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "mine",
+            "shared"
+          ]
+        },
+        "onlineOnly": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_device",
+    "description": "Inspect one authorized device / 设备详情",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_sessions",
+    "description": "List automation sessions / 自动化会话",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_open",
+    "description": "Open a session with saved credential / 使用已保存的对应口令建立连接",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "business": {
+          "type": "string",
+          "enum": [
+            "desktop",
+            "terminal",
+            "files",
+            "upload"
+          ]
+        },
+        "route": {
+          "type": "string",
+          "enum": [
+            "direct",
+            "relay"
+          ]
+        },
+        "reuse": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "business"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_reconnect",
+    "description": "Reconnect automation session / 重连或切换线路",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "route": {
+          "type": "string",
+          "enum": [
+            "direct",
+            "relay"
+          ]
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_close",
+    "description": "Close automation session / 关闭自动化连接",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_capabilities",
+    "description": "Check granted capabilities and negotiated features / 查询本机授权与对端能力",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_control",
+    "description": "Acquire or release exclusive AI input / 申请或交还控制权",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "acquire",
+            "release",
+            "status"
+          ]
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_screen",
+    "description": "Read authorized remote display / 获取远程画面",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "displayId": {
+          "type": "string"
+        },
+        "maxWidth": {
+          "type": "integer"
+        },
+        "quality": {
+          "type": "integer"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "jpeg",
+            "png"
+          ]
+        },
+        "region": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_displays",
+    "description": "List active display streams / 查询远程显示器",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_wait",
+    "description": "Wait for connection or screen / 等待连接就绪或画面变化",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "until": {
+          "type": "string",
+          "enum": [
+            "connected",
+            "screen-stable",
+            "screen-changed"
+          ]
+        },
+        "frameId": {
+          "type": "string"
+        },
+        "timeoutMs": {
+          "type": "integer"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "until"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_mouse",
+    "description": "Use coordinates of returned frame / 按截图坐标操作鼠标",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "frameId": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "click",
+            "double",
+            "move",
+            "drag",
+            "scroll"
+          ]
+        },
+        "x": {
+          "type": "integer"
+        },
+        "y": {
+          "type": "integer"
+        },
+        "button": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "middle"
+          ]
+        },
+        "toX": {
+          "type": "integer"
+        },
+        "toY": {
+          "type": "integer"
+        },
+        "deltaY": {
+          "type": "integer"
+        },
+        "look": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "frameId",
+        "action",
+        "x",
+        "y"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_type",
+    "description": "Type Unicode into focused control / 输入文本",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "look": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_key",
+    "description": "Press chord of DOM keyboard codes / 发送单键或组合键",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "look": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "keys"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_clipboard",
+    "description": "Remote text clipboard, only when available / 远程文本剪贴板",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_run",
+    "description": "Execute a command on capable peer / 在支持结构化命令的对端执行命令",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "timeoutMs": {
+          "type": "integer"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_term_send",
+    "description": "Send PTY input, include carriage return to submit / 发送交互终端输入，回车提交",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_term_read",
+    "description": "Read bounded PTY output from cursor / 按游标读取终端输出",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "integer"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_term_interrupt",
+    "description": "Send Ctrl+C to terminal / 中断终端任务",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_files",
+    "description": "Operate inside authorized file root / 授权目录内的文件操作",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "read",
+            "hash",
+            "mkdir",
+            "rename",
+            "delete"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "action",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_upload",
+    "description": "Start resumable upload / 断点续传上传",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "localPath": {
+          "type": "string"
+        },
+        "remotePath": {
+          "type": "string"
+        },
+        "resume": {
+          "type": "boolean"
+        },
+        "verify": {
+          "type": "string",
+          "enum": [
+            "sha256"
+          ]
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "localPath",
+        "remotePath"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_download",
+    "description": "Start resumable download / 断点续传下载",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "localPath": {
+          "type": "string"
+        },
+        "remotePath": {
+          "type": "string"
+        },
+        "resume": {
+          "type": "boolean"
+        },
+        "verify": {
+          "type": "string",
+          "enum": [
+            "sha256"
+          ]
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "localPath",
+        "remotePath"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_transfer",
+    "description": "Manage file transfer task / 传输状态、取消、续传",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "status",
+            "cancel",
+            "resume"
+          ]
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_services",
+    "description": "List published services for device / 查询对端相关服务",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_publish",
+    "description": "Publish approved local port for one peer / 向指定设备发布本机服务",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "granteeDeviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "protocol": {
+          "type": "string",
+          "enum": [
+            "tcp",
+            "udp"
+          ]
+        },
+        "port": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "granteeDeviceId",
+        "protocol",
+        "port",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_unpublish",
+    "description": "Withdraw automation publication / 撤回自动化服务",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "serviceId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "serviceId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_mapping",
+    "description": "Manage a private TCP or UDP mapping / 双向映射管理",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "create",
+            "start",
+            "stop",
+            "delete"
+          ]
+        },
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "mappingId": {
+          "type": "string"
+        },
+        "serviceId": {
+          "type": "string"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "remote_to_local",
+            "local_to_remote"
+          ]
+        },
+        "entryPort": {
+          "type": "integer"
+        },
+        "route": {
+          "type": "string",
+          "enum": [
+            "direct",
+            "relay"
+          ]
+        },
+        "persistent": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_mapping_test",
+    "description": "Check one mapping, never scan / 检查指定映射状态",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mappingId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mappingId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_group",
+    "description": "Manage local device groups / 设备组管理",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "list",
+            "update",
+            "delete"
+          ]
+        },
+        "groupId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "deviceIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_group_open",
+    "description": "Connect to members of a group / 批量建立业务连接",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string"
+        },
+        "business": {
+          "type": "string",
+          "enum": [
+            "desktop",
+            "terminal",
+            "files",
+            "upload"
+          ]
+        },
+        "route": {
+          "type": "string",
+          "enum": [
+            "direct",
+            "relay"
+          ]
+        },
+        "concurrency": {
+          "type": "integer"
+        },
+        "onError": {
+          "type": "string",
+          "enum": [
+            "continue",
+            "stop"
+          ]
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "groupId",
+        "business"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_group_run",
+    "description": "Run per-device operations / 按设备执行批量任务",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "status",
+            "diagnose",
+            "run",
+            "services"
+          ]
+        },
+        "arguments": {
+          "type": "object"
+        },
+        "concurrency": {
+          "type": "integer"
+        },
+        "onError": {
+          "type": "string",
+          "enum": [
+            "continue",
+            "stop"
+          ]
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "groupId",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_group_close",
+    "description": "Release group sessions / 释放组内会话",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "groupId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_diagnose",
+    "description": "Inspect current peer and route evidence / 查看设备线路诊断",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_task",
+    "description": "Inspect, wait for or cancel a task / 异步任务管理",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "status",
+            "wait",
+            "cancel"
+          ]
+        },
+        "timeoutMs": {
+          "type": "integer"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  },
+  {
+    "name": "snv_permissions",
+    "description": "List grants or open local request panel / 查询授权或打开本地授权面板",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "request"
+          ]
+        },
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {},
+        "error": {
+          "type": "object"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "requestId"
+      ]
+    }
+  }
+]

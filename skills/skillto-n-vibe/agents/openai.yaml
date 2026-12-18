@@ -1,0 +1,10 @@
+interface:
+  display_name: "skillto-n-vibe"
+  short_description: "查询远程设备授权，管理桌面、终端、文件传输和双向端口映射"
+  default_prompt: "使用 $skillto-n-vibe 查看已授权设备及其可用能力。"
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "skillto-n-vibe"
+      description: "Local skillto-n-vibe automation"
+      transport: "stdio"
