@@ -84,7 +84,7 @@ async function action(id:string,op:string,a:any){
  const img=capture(Math.max(64,Math.min(1920,a.maxWidth??1280)))
  const frameId=crypto.randomUUID(),width=img.width,height=img.height
  frames.set(id,{frameId,index,width,height,w:c.width,h:c.height,at:Date.now(),signature:sample()})
- return {frameId,width,height,displayId:String(index),remoteWidth:c.width,remoteHeight:c.height,image:{mime:"image/jpeg",base64:img.toDataURL("image/jpeg",Math.min(95,Math.max(20,a.quality??78))/100).split(",")[1]}}
+ const mime=a.format==="png"?"image/png":"image/jpeg"; return {frameId,width,height,displayId:String(index),remoteWidth:c.width,remoteHeight:c.height,image:{mime,base64:img.toDataURL(mime,Math.min(95,Math.max(20,a.quality??78))/100).split(",")[1]}}
 }
 export function mountAI(){
  if(!isTauri())return

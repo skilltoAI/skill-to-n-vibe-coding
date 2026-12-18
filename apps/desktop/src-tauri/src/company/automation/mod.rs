@@ -16,7 +16,7 @@ struct Ctx {
 fn profile(v: &V) -> Result<&str> {
     let p = field(v, "profile")?;
     ensure!(
-        matches!(p, "codex" | "claude" | "cursor" | "custom"),
+        matches!(p, "codex" | "claude" | "cursor" | "workbuddy" | "custom"),
         "INVALID_CLIENT"
     );
     Ok(p)
@@ -159,6 +159,7 @@ pub(super) async fn ui(app: &AppHandle, op: &str, v: V) -> Result<V> {
         app: app.clone(),
     };
     match op {
+        "ai.skill" => return Ok(json!({"path":install_skill(p)?})),
         "ai.list" => {
             let c = db()?;
             let mut st=c.prepare("SELECT at,tool,device,result FROM audit WHERE account=? AND profile=? ORDER BY rowid DESC LIMIT 30")?;
@@ -314,4 +315,48 @@ pub(crate) fn start(app: AppHandle) {
             tracing::warn!("AI IPC unavailable");
         }
     });
+}
+
+fn install_skill(profile: &str) -> Result<std::path::PathBuf> {
+    use std::fs;
+    let home = dirs::home_dir().context("HOME_UNAVAILABLE")?;
+    let base = match profile {
+        "codex" => home.join(".agents/skills"),
+        "claude" => home.join(".claude/skills"),
+        "cursor" => home.join(".cursor/skills"),
+        _ => dirs::download_dir().unwrap_or(home).join("snv-skill-2.1.0"),
+    };
+    let dest = base.join("skillto-n-vibe");
+    let files = [
+        (
+            "SKILL.md",
+            include_bytes!("../../../../../../skills/skillto-n-vibe/SKILL.md").as_slice(),
+        ),
+        (
+            "references/tools.md",
+            include_bytes!("../../../../../../skills/skillto-n-vibe/references/tools.md")
+                .as_slice(),
+        ),
+        (
+            "agents/openai.yaml",
+            include_bytes!("../../../../../../skills/skillto-n-vibe/agents/openai.yaml").as_slice(),
+        ),
+    ];
+    if dest.try_exists()? {
+        ensure!(
+            files
+                .iter()
+                .all(|(p, b)| fs::read(dest.join(p)).is_ok_and(|v| v == *b)),
+            "SKILL_CONFLICT"
+        );
+        return Ok(dest);
+    }
+    fs::create_dir_all(&base)?;
+    fs::create_dir(&dest)?;
+    for (path, bytes) in files {
+        let file = dest.join(path);
+        fs::create_dir_all(file.parent().unwrap())?;
+        std::io::Write::write_all(&mut fs::File::create_new(file)?, bytes)?;
+    }
+    Ok(dest)
 }

@@ -31,3 +31,7 @@
 ## 2.1 本机自动化
 
 AI 授权页管理配置、能力、会话和规则。参见 [MCP 规范](MCP与AI自动化规范.md)。
+
+### AI 授权页
+
+Codex、Claude Code、Cursor 提供用户级 Skill 安装。WorkBuddy 与其他客户端导出目录手动导入。配置与授权独立，不覆盖不同内容。macOS 仅发布 Apple Silicon。前端构建通过，第三方宿主和跨机联测需分别验收。

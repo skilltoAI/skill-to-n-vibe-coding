@@ -8,19 +8,30 @@ const permissions = {
 export default function Automation({zh,devices}:{zh:boolean,devices:{id:string,name:string}[]}){
  const t=(a:string,b:string)=>zh?a:b
  const [profile,P]=useState("codex"),[deviceId,D]=useState(""),[caps,C]=useState<string[]>([]),[state,S]=useState<any>(),[error,E]=useState(""),[config,B]=useState(""),[ports,F]=useState(""),[entries,G]=useState(""),[relay,R]=useState(false),[udp,U]=useState(false)
+ const [path,installed]=useState("")
+ const exporting=profile==="workbuddy"||profile==="custom"
  const call=(op:string,data={})=>invoke<any>("company",{op:"ai."+op,data:{profile,...data}})
  useEffect(()=>{let current=true;const refresh=()=>call("list").then(x=>{if(current)S(x)}).catch(e=>{if(current)E(String(e))});refresh();const timer=setInterval(refresh,4000);return()=>{current=false;clearInterval(timer)}},[profile])
  async function act(op:string,data={}){
- E("");try{const r=await call(op,data);if(op==="bind")B(JSON.stringify({mcpServers:{["skillto-n-vibe"]:r}},null,2));S(await call("list"))}catch(e){E(String(e))}
+ E("");try{const r=await call(op,data);if(op==="skill")installed(r.path);if(op==="bind")B(profile==="codex"?['[mcp_servers.skillto-n-vibe]',"command = "+JSON.stringify(r.command),"args = "+JSON.stringify(r.args),'[mcp_servers.skillto-n-vibe.env]',"SNV_BINDING = "+JSON.stringify(r.env.SNV_BINDING)].join("\n"):JSON.stringify({mcpServers:{["skillto-n-vibe"]:r}},null,2));S(await call("list"))}catch(e){E(String(e))}
  }
  return <div className="snvAi">
  <style>{'.snvAi section{padding:20px;border:1px solid #86999540;border-radius:16px;margin-bottom:16px}.snvAi h3{margin:0 0 14px}.snvAi :is(label,button,input,select){margin:5px}.snvAi label{display:inline-flex;align-items:center}.snvAi p{line-height:1.7;overflow-wrap:anywhere}.snvAi .primary{background:#068653;color:white}.snvAi textarea{width:100%;height:140px}'}</style>
  {error&&<p role="alert">{error}</p>}
  <section><h3>{t("本机 AI 访问","Local AI access")}</h3>
- <select value={profile} onChange={e=>{P(e.target.value);B("");S(null);C([]);D("")}}>{["codex","claude","cursor","custom"].map(x=><option key={x}>{x}</option>)}</select>
+ <select value={profile} onChange={e=>{P(e.target.value);installed("");B("");S(null);C([]);D("")}}>{Object.entries({codex:"Codex",claude:"Claude Code",workbuddy:"WorkBuddy",cursor:"Cursor",custom:t("其他","Other")}).map(([x,label])=><option key={x} value={x}>{label}</option>)}</select>
  <label><input type="checkbox" checked={!!state?.enabled} onChange={e=>act("enable",{enabled:e.target.checked})}/>{t("启用本机 MCP（所有配置）","Enable MCP for all profiles")}</label>
  <button onClick={()=>{if(!state?.bound||confirm(t("原配置将失效，继续？","Invalidate previous key?")))act("bind")}}>{state?.bound?t("重置接入密钥","Rotate key"):t("生成接入配置","Create configuration")}</button>
  {config&&<><p>{t("配置含私密密钥，仅复制到受信任的本地客户端。","Private key included. Only copy to a trusted local client.")}</p><textarea readOnly value={config} onFocus={e=>e.target.select()}/><button onClick={()=>B("")}>{t("隐藏","Hide")}</button></>}</section>
+ <section><h3>{t("安装和使用 Skill","Install and use the Skill")}</h3>
+ <ol style={{lineHeight:1.8,paddingInlineStart:22}}>
+ <li>{exporting?t("导出后，在技能管理中导入本地技能包。如需 ZIP，请压缩导出的文件夹，保留 SKILL.md 和子目录。","Export the folder and import it in Skills. If a ZIP is required, include SKILL.md and its subfolders."):t("安装到当前用户的技能目录。已有不同版本时将保留原文件。","Install for this user. Different existing files are preserved.")}
+ <button onClick={()=>act("skill")}>{exporting?t("导出 Skill","Export Skill"):t("安装 Skill","Install Skill")}</button>{path&&<p>{path}</p>}</li>
+ <li>{profile==="codex"?t("在上方生成配置，合并到 ~/.codex/config.toml。已配置时无需重置。","Generate the configuration above and merge into ~/.codex/config.toml. Keep existing bindings."):t("生成配置，将 skillto-n-vibe 添加到客户端本地 MCP 设置（stdio）。仅使用支持本地命令的版本。","Generate settings and add skillto-n-vibe in local MCP settings (stdio). Local command support is required.")}</li>
+ <li>{t("启用 MCP，在下方授权设备和能力。重启 AI 客户端并新建会话。Skill 提供操作说明，不能代替授权。","Enable MCP, grant device access below, restart your AI client and open a new chat. The Skill cannot grant access.")}</li>
+ </ol>
+ <p>{t("试着说「用 skillto-n-vibe 检查登录状态并列出已授权的电脑，暂不连接。」","Try “Use skillto-n-vibe to check sign-in and list authorized computers without connecting.”")}</p>
+ </section>
  <section><h3>{t("授予设备权限","Device permissions")}</h3>
  <select value={deviceId} onChange={e=>{D(e.target.value);C([]);F("");G("");R(false);U(false)}}><option value="">{t("选择电脑","Choose device")}</option>{devices.map(d=><option value={d.id} key={d.id}>{d.name} · {d.id}</option>)}</select>
  <p>{t("需要先手动连接并保存口令。终端与命令权限允许以对端用户身份运行程序。","Connect manually and save the passcode first. Shell access can run programs as the remote user.")}</p>

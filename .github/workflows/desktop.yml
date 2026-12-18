@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [codex/skillto-n-vibe]
-    paths: ['apps/desktop/**', 'apps/snv-mcp/**', 'crates/**', '.github/workflows/desktop.yml']
+    paths: ['apps/desktop/**', 'apps/snv-mcp/**', 'skills/skillto-n-vibe/**', 'crates/**', '.github/workflows/desktop.yml']
 permissions:
   contents: read
 jobs:
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+        target: [aarch64-apple-darwin]
     defaults:
       run:
         working-directory: apps/desktop

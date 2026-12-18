@@ -237,7 +237,7 @@ pub(super) async fn maintain(app: AppHandle) {
                 || allowed(&s.x, &s.device, "").map_or(true, |g| g["revision"] != s.revision)
         })
         .await;
-        for p in ["codex", "cursor", "claude", "custom"] {
+        for p in ["codex", "cursor", "claude", "workbuddy", "custom"] {
             let x = Ctx {
                 account: account.clone(),
                 profile: p.into(),
