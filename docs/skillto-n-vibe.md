@@ -12,7 +12,7 @@
 
 ## 部署与平台联调
 
-备份现有库，在副本执行 004、005 并检查完整性。旧版回退须配套恢复数据库。控制服务仅监听本地 HTTP，通过 Caddyfile.example 白名单提供客户端 API，协调与中继使用 UDP 8838。管理站点另按 [部署说明](../deploy/admin.md) 配置 SSO 并加载 admin/index.html，确保脚本路径为 /admin/admin.js。
+备份现有库，在副本执行 004、005、006 并检查完整性。旧版回退须配套恢复数据库。控制服务仅监听本地 HTTP，通过 Caddyfile.example 白名单提供客户端 API，协调与中继使用 UDP 8838。管理站点另按 [部署说明](../deploy/admin.md) 配置 SSO 并加载 admin/index.html，确保脚本路径为 /admin/admin.js。
 
 SNV_WALLET 指向平台 /api/skillto-v2/network，SNV_WALLET_TOKEN 仅存于受限环境文件。仅使用 checkout 和 order-status。收银台单次付款，服务端查单生效。不要在浏览器或日志中传递服务密钥。
 

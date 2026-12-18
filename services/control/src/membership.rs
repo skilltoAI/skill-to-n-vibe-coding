@@ -162,35 +162,67 @@ fn settle(c: &Connection, o: &V, r: &V) -> Result<()> {
     ensure!(matches!(state, "paid" | "cancelled" | "refunded"));
     let tx = c.unchecked_transaction()?;
     let id = field(o, "order_id")?;
-    if tx.execute(
-        "UPDATE orders SET state=? WHERE id=? AND state='pending'",
-        (state, id),
-    )? == 1
-        && state == "paid"
-    {
-        let sub = field(o, "sub")?;
-        let end: i64 = tx.query_row("SELECT upgrade_until FROM orders WHERE id=?", [id], |r| {
-            r.get(0)
-        })?;
-        if end > 0 {
-            ensure!(tx.execute("UPDATE periods SET plan='relay',source=? WHERE sub=? AND plan='direct' AND until=? AND until>unixepoch()",(id,sub,end))?==1);
-        } else {
-            grant(&tx, sub, field(o, "plan")?, 1, id)?
+    let sub = field(o, "sub")?;
+    if state == "refunded" {
+        if tx.execute(
+            "UPDATE orders SET state='refunded' WHERE id=? AND state IN ('pending','paid')",
+            [id],
+        )? == 1
+        {
+            tx.execute(
+                "UPDATE periods SET plan='direct',upgrade_id=NULL WHERE sub=? AND upgrade_id=?",
+                (sub, id),
+            )?;
+            tx.execute(
+                "UPDATE periods SET until=min(until,unixepoch()) WHERE sub=? AND source=?",
+                (sub, id),
+            )?;
+            audit(&tx, sub, "refund", id)?;
+        }
+    } else if state == "cancelled" {
+        tx.execute(
+            "UPDATE orders SET state='cancelled' WHERE id=? AND state='pending'",
+            [id],
+        )?;
+    } else {
+        let paid = num(r, "paid_at")? as i64;
+        ensure!(paid > 0 && paid <= now() as i64 + 60);
+        if tx.execute("UPDATE orders SET state='paid',paid_at=? WHERE id=? AND state='pending' AND created<=?+60",(paid,id,paid))?==1{
+            let end:i64=tx.query_row("SELECT upgrade_until FROM orders WHERE id=?",[id],|row|row.get(0))?;
+            if end>0 {
+                ensure!(paid<end,"payment after expiration");
+                // A delayed confirmation never extends the purchased interval.
+                let changed=tx.execute("UPDATE periods SET plan='relay',upgrade_id=? WHERE sub=? AND plan='direct' AND until=? AND start<=?",(id,sub,end,paid))?;
+                if changed!=1 {audit(&tx,sub,"upgrade_requires_review",id)?;}
+            }else{
+                grant(&tx,sub,field(o,"plan")?,1,id)?
+            }
+            audit(&tx,sub,"paid",id)?;
         }
     }
     tx.commit()?;
     Ok(())
 }
 pub fn reconcile(db: &Shared) -> Result<()> {
-    let list = rows(
-        &db.lock().unwrap().sql,
-        "SELECT id AS order_id,sub,plan,amount_fen,upgrade_until FROM orders WHERE state='pending'",
-        [],
-    )?;
+    let list = {
+        let d = db.lock().unwrap();
+        let list = rows(
+            &d.sql,
+            "SELECT id AS order_id,sub,plan,amount_fen,upgrade_until FROM orders WHERE (state='pending' AND checked_at<=unixepoch()-10) OR (state='paid' AND checked_at<=unixepoch()-300 AND (paid_at>unixepoch()-15552000 OR EXISTS(SELECT 1 FROM periods p WHERE (p.source=orders.id OR p.upgrade_id=orders.id) AND p.until>unixepoch()))) ORDER BY checked_at LIMIT 40",
+            [],
+        )?;
+        for o in list.as_array().unwrap() {
+            d.sql.execute(
+                "UPDATE orders SET checked_at=unixepoch() WHERE id=?",
+                [field(o, "order_id")?],
+            )?;
+        }
+        list
+    };
     for o in list.as_array().unwrap() {
         if let Ok(r) = platform("order-status", o) {
-            if r["state"] != "pending" {
-                let _ = settle(&db.lock().unwrap().sql, o, &r);
+            if r["state"] != "pending" && settle(&db.lock().unwrap().sql, o, &r).is_err() {
+                eprintln!("order receipt rejected");
             }
         }
     }
@@ -207,7 +239,7 @@ fn order_replay() -> Result<()> {
         "INSERT INTO orders(id,sub,plan,amount_fen,state,created,upgrade_until) VALUES('k','n','direct',2400,'pending',unixepoch(),0)",
         [],
     )?;
-    let o = json!({"order_id":"k","plan":"direct","sub":"n","amount_fen":2400,"state":"paid"});
+    let o = json!({"order_id":"k","plan":"direct","sub":"n","amount_fen":2400,"state":"paid","paid_at":now()});
     let mut forged = o.clone();
     forged["amount_fen"] = json!(1);
     ensure!(settle(c, &o, &forged).is_err());
@@ -219,6 +251,47 @@ fn order_replay() -> Result<()> {
             0
         ))? == 1
     );
+    let refund =
+        json!({"order_id":"k","plan":"direct","sub":"n","amount_fen":2400,"state":"refunded"});
+    settle(c, &o, &refund)?;
+    settle(c, &o, &refund)?;
+    settle(c, &o, &o)?;
+    ensure!(
+        c.query_row(
+            "SELECT count(*) FROM periods WHERE source='k' AND until>unixepoch()",
+            [],
+            |r| r.get::<_, i64>(0)
+        )? == 0
+    );
     ensure!(month(c, 1706659200, 1)? == 1709164800);
+    Ok(())
+}
+
+#[test]
+fn late_upgrade_and_refund() -> Result<()> {
+    let d = Db::new(
+        Connection::open_in_memory()?,
+        String::new(),
+        String::new(),
+        String::new(),
+    )?;
+    let c = &d.sql;
+    let t = now() as i64;
+    for (user, end) in [("late", t - 30), ("current", t + 600)] {
+        c.execute(
+            "INSERT INTO periods(sub,plan,start,until,source) VALUES(?,'direct',?,?, 'gift')",
+            (user, t - 1000, end),
+        )?;
+        c.execute("INSERT INTO orders(id,sub,plan,amount_fen,state,created,upgrade_until) VALUES(?,?,'relay',100,'pending',?,?)",(user,user,t-800,end))?;
+        let o = json!({"order_id":user,"sub":user,"plan":"relay","amount_fen":100,"state":"paid","paid_at":t-300});
+        settle(c, &o, &o)?;
+        ensure!(allows(c, user, "relay").is_ok() == (end > t));
+        let mut r = o.clone();
+        r["state"] = json!("refunded");
+        settle(c, &o, &r)?;
+        ensure!(
+            allows(c, user, "relay").is_err() && allows(c, user, "direct").is_ok() == (end > t)
+        );
+    }
     Ok(())
 }

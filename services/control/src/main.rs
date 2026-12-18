@@ -85,7 +85,7 @@ fn rows(c: &Connection, q: &str, args: impl rusqlite::Params) -> Result<V> {
 impl Db {
     fn new(sql: Connection, admin: String, cert: String, addr: String) -> Result<Self> {
         let version: i64 = sql.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!((0..=5).contains(&version), "unsupported database version");
+        ensure!((0..=6).contains(&version), "unsupported database version");
         if version == 0 {
             sql.execute_batch(include_str!("../../../migrations/001.sql"))?;
         }
@@ -100,6 +100,9 @@ impl Db {
         }
         if version < 5 {
             sql.execute_batch(include_str!("../../../migrations/005.sql"))?;
+        }
+        if version < 6 {
+            sql.execute_batch(include_str!("../../../migrations/006.sql"))?;
         }
         sql.execute("DELETE FROM device_logins WHERE expires<=unixepoch()", [])?;
         let auth = sql.prepare("SELECT digest,device,l.sub,expires FROM device_logins l JOIN devices d ON d.id=l.device AND d.sub=l.sub JOIN users u ON u.sub=l.sub WHERE NOT EXISTS(SELECT 1 FROM login_denials WHERE (scope='user' AND subject=l.sub) OR (scope='device' AND subject=l.device))")?
