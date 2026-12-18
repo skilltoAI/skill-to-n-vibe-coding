@@ -125,16 +125,27 @@ fn effective(mut grants: Vec<V>, snapshot: &V) -> Vec<V> {
             let Some(d) = peer["id"].as_str() else {
                 continue;
             };
-            if peer["mine"] != 1 || d == snapshot["id"] || grants.iter().any(|g| g["deviceId"] == d)
+            if !matches!(peer["mine"].as_i64(), Some(0 | 1))
+                || d == snapshot["id"]
+                || grants.iter().any(|g| g["deviceId"] == d)
             {
                 continue;
             }
-            grants.push(json!({"deviceId":d,"implicit":true,"revision":"owned-v1","route":"direct","routes":["direct","relay"],
+            grants.push(json!({"deviceId":d,"implicit":true,"revision":"visible-v1","route":"direct","routes":["direct","relay"],
                 "caps":["screen","input","clipboard.read","clipboard.write","terminal","exec","files.read","files.write","delete","forward","reverse","persistent","publish"],
                 "protocols":["tcp","udp"],"ports":"1-65535","entries":"1-65535"}));
         }
     }
-    grants.retain(|g| g["disabled"] != true);
+    grants.retain(|g| {
+        g["disabled"] != true
+            && snapshot["devices"].as_array().is_some_and(|peers| {
+                peers.iter().any(|peer| {
+                    peer["id"] == g["deviceId"]
+                        && peer["id"] != snapshot["id"]
+                        && matches!(peer["mine"].as_i64(), Some(0 | 1))
+                })
+            })
+    });
     grants
 }
 fn grants(x: &Ctx) -> Result<Vec<V>> {
@@ -145,15 +156,23 @@ fn grants(x: &Ctx) -> Result<Vec<V>> {
     ))
 }
 #[test]
-fn owned_defaults() {
-    let devices = json!({"id":"1","devices":[{"id":"1","mine":1},{"id":"2","mine":1},{"id":"3","mine":0},{"id":"4"}]});
-    let g = effective(vec![], &devices);
-    assert_eq!(g.len(), 1);
-    assert_eq!(g[0]["deviceId"], "2");
-    assert_eq!(g[0]["caps"].as_array().unwrap().len(), 13);
-    assert!(effective(vec![json!({"deviceId":"2","disabled":true})], &devices).is_empty());
-    let limited = json!({"deviceId":"2","caps":["screen"]});
-    assert_eq!(effective(vec![limited.clone()], &devices), vec![limited]);
+fn owned_and_shared_defaults() {
+    let mut devices = json!({"id":"1","devices":[{"id":"1","mine":1},{"id":"2","mine":1},{"id":"3","mine":0},{"id":"4"}]});
+    let grants = effective(vec![], &devices);
+    assert_eq!(grants.len(), 2);
+    for (i, id) in ["2", "3"].iter().enumerate() {
+        assert_eq!(grants[i]["deviceId"], *id);
+        assert_eq!(grants[i]["caps"].as_array().unwrap().len(), 13);
+        assert_eq!(grants[i]["ports"], "1-65535");
+        let disabled = effective(vec![json!({"deviceId":id,"disabled":true})], &devices);
+        assert_eq!(disabled.len(), 1);
+        assert_ne!(disabled[0]["deviceId"], *id);
+    }
+    let limited = json!({"deviceId":"3","caps":["screen"]});
+    assert_eq!(effective(vec![limited.clone()], &devices)[0], limited);
+    devices["devices"].as_array_mut().unwrap().remove(2);
+    assert_eq!(effective(vec![limited], &devices), vec![grants[0].clone()]);
+    assert!(effective(vec![], &V::Null).is_empty());
 }
 fn allowed(x: &Ctx, d: &str, cap: &str) -> Result<V> {
     ensure!(enabled(), "MCP_DISABLED");
