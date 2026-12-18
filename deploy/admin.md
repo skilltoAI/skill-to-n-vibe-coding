@@ -1,8 +1,8 @@
-# 东京企业控制台
+# 东京平台控制台
 
 入口为 https://nvibe.skillto.ai/admin 。在 SkillTo.ai 登记 public 客户端 `skillto-n-vibe-admin`，仅允许 `https://nvibe.skillto.ai/admin/callback` 和 `openid profile`。网关要求签名 ID Token 和实时 userinfo 均为管理员或 Root（10、100），每次管理 API 请求复查 userinfo。会话最长 15 分钟，退出或重启网关后失效。
 
-在企业成员和设备审批两个页面分别打开「审批与权限」，启用审批通过并勾选登录及所需权限。两者的交集生效。付费中继另需额度。
+平台用户和个人设备的权限取交集。新用户登录即用，享有 72 小时中继试用。老账号需要购买或由管理员在「平台用户 → 权限设置」选择档位和月数并确认赠送。「会员记录」可核对生效时间。赠送不发起支付。
 
 ## 部署
 

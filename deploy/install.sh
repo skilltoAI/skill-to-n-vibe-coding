@@ -9,11 +9,11 @@ if [ ! -e "$conf" ]; then
   umask 077
   printf '%s\n' "SNV_ADMIN_TOKEN=$(openssl rand -hex 32)" > "$conf"
   cat >> "$conf" <<'ENV'
-SNV_BIND=0.0.0.0:4434
-SNV_RELAY=REPLACE_WITH_PUBLIC_IP:4434
+SNV_BIND=0.0.0.0:8838
+SNV_RELAY=REPLACE_WITH_PUBLIC_IP:8838
 SNV_HTTP=127.0.0.1:8844
 SNV_ISSUER=https://www.skillto.ai
-# For paid relay only. Set these to the platform's test environment first.
+# For subscription checkout and order-status only. Set these to the platform's test environment first.
 # SNV_WALLET=https://test.example.org/api/skillto-v2/network
 # SNV_WALLET_TOKEN=REPLACE_WITH_TEST_TOKEN
 ENV
