@@ -1,5 +1,7 @@
 # skillto-n-vibe
 
+开发前必读 [技术规范](技术规范.md) 和 [项目协作要求](AGENTS.md)。重要变更须同步更新总规范与相关子规范。
+
 [下载 0.4.7 RC1 预发布版](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/tag/v0.4.7-rc.1) · [Windows x64](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/download/v0.4.7-rc.1/skillto-n-vibe_0.4.7_x64-setup.exe) · [Mac Apple Silicon](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/download/v0.4.7-rc.1/skillto-n-vibe-macos-arm64.dmg) · [Mac Intel](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/download/v0.4.7-rc.1/skillto-n-vibe-macos-x64.dmg) · [Linux x64 服务端](https://github.com/skilltoAI/skill-to-n-vibe-coding/releases/download/v0.4.7-rc.1/skillto-n-vibe-linux-x64.tar.gz)
 
 首次升级请在两端重新登录。Windows 安装包未签名，macOS 安装包未经 Apple 公证。请核对下方验证记录中的 SHA-256。
