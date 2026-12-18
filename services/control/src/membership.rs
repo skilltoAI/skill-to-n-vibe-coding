@@ -76,6 +76,18 @@ pub fn quote(c: &Connection, sub: &str, plan: &str) -> Result<V> {
         "relay" => 9900,
         _ => bail!("plan"),
     };
+    let pending = rows(
+        c,
+        "SELECT id AS key,plan,amount_fen,upgrade_until,created FROM orders WHERE sub=? AND state='pending'",
+        [sub],
+    )?;
+    if !pending[0].is_null() {
+        let o = &pending[0];
+        ensure!(o["plan"] == plan, "pending order");
+        return Ok(
+            json!({"key":o["key"],"plan":plan,"amount_fen":o["amount_fen"],"upgrade":num(o,"upgrade_until")?>0,"expires":num(o,"created")?+600}),
+        );
+    }
     let p = current(c, sub)?;
     let mut until = 0;
     let t = now();
@@ -92,7 +104,7 @@ pub fn quote(c: &Connection, sub: &str, plan: &str) -> Result<V> {
         [],
     )?;
     c.execute(
-        "INSERT INTO orders VALUES(?,?,?,?,'quote',?,?)",
+        "INSERT INTO orders(id,sub,plan,amount_fen,state,created,upgrade_until) VALUES(?,?,?,?,'quote',?,?)",
         params![key, sub, plan, amount as i64, t as i64, until as i64],
     )?;
     Ok(json!({"plan":plan,"amount_fen":amount,"upgrade":until>0,"expires":t+600,"key":key}))
@@ -101,6 +113,7 @@ fn platform(path: &str, o: &V) -> Result<V> {
     let base = env::var("SNV_WALLET")?;
     ensure!(base.starts_with("https://"));
     let v: V = reqwest::blocking::Client::builder()
+        .user_agent("skillto-n-vibe/2.0")
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(8))
         .build()?
@@ -118,7 +131,7 @@ pub fn checkout(db: &Shared, sub: &str, v: &V) -> Result<V> {
         let d = db.lock().unwrap();
         let c = &d.sql;
         let key = field(v, "key")?;
-        ensure!(c.execute("UPDATE orders SET state='pending' WHERE id=? AND sub=? AND state IN ('quote','pending') AND created>unixepoch()-600 AND (upgrade_until=0 OR upgrade_until>unixepoch()+1860) AND plan=? AND amount_fen=?",(key,sub,field(v,"plan")?,num(v,"amount_fen")? as i64))?==1);
+        ensure!(c.execute("UPDATE orders SET state='pending' WHERE id=? AND sub=? AND state IN ('quote','pending') AND (delivered=1 OR created>unixepoch()-600) AND (upgrade_until=0 OR upgrade_until>unixepoch()+1860) AND plan=? AND amount_fen=?",(key,sub,field(v,"plan")?,num(v,"amount_fen")? as i64))?==1);
         rows(
             c,
             "SELECT id AS order_id,sub,plan,amount_fen,upgrade_until FROM orders WHERE id=?",
@@ -126,7 +139,20 @@ pub fn checkout(db: &Shared, sub: &str, v: &V) -> Result<V> {
         )?[0]
             .clone()
     };
-    platform("checkout", &o)
+    let result = platform("checkout", &o);
+    if result.is_err() {
+        // No URL was handed to the client. Keep the same key retryable.
+        db.lock().unwrap().sql.execute(
+            "UPDATE orders SET state='quote' WHERE id=? AND state='pending' AND delivered=0",
+            [field(&o, "order_id")?],
+        )?;
+    } else {
+        db.lock().unwrap().sql.execute(
+            "UPDATE orders SET delivered=1 WHERE id=?",
+            [field(&o, "order_id")?],
+        )?;
+    }
+    result
 }
 fn settle(c: &Connection, o: &V, r: &V) -> Result<()> {
     for k in ["sub", "order_id", "amount_fen", "plan"] {
@@ -178,7 +204,7 @@ fn order_replay() -> Result<()> {
     let c = &d.sql;
     register(c, "n", "N")?;
     c.execute(
-        "INSERT INTO orders VALUES('k','n','direct',2400,'pending',unixepoch(),0)",
+        "INSERT INTO orders(id,sub,plan,amount_fen,state,created,upgrade_until) VALUES('k','n','direct',2400,'pending',unixepoch(),0)",
         [],
     )?;
     let o = json!({"order_id":"k","plan":"direct","sub":"n","amount_fen":2400,"state":"paid"});

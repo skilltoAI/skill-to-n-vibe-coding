@@ -643,9 +643,9 @@ async fn main() -> Result<()> {
     std::thread::spawn(move || {
         loop {
             if membership::reconcile(&state).is_err() {
-                eprintln!("settlement pending");
+                eprintln!("order reconciliation pending");
             }
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::thread::sleep(std::time::Duration::from_secs(10));
         }
     });
     let app = Router::new()

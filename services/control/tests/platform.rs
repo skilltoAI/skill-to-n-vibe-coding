@@ -1,7 +1,7 @@
 //! Opt-in integration with the real skillto.ai Go fixture, never with a live wallet.
 use anyhow::{Context, Result, bail, ensure};
 use network::{
-    ALL, Ticket, UNIT, agent, link,
+    Ticket, agent, link,
     login::{post, signin},
     nonce,
 };

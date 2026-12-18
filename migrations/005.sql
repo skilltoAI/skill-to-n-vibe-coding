@@ -6,7 +6,7 @@ CREATE TABLE periods(id INTEGER PRIMARY KEY,sub TEXT NOT NULL,plan TEXT NOT NULL
 CREATE INDEX membership_by_user ON periods(sub,until);
 CREATE TABLE trial_history(sub TEXT PRIMARY KEY);
 INSERT INTO trial_history SELECT sub FROM users;
-CREATE TABLE orders(id TEXT PRIMARY KEY,sub TEXT NOT NULL,plan TEXT NOT NULL,amount_fen INTEGER NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,upgrade_until INTEGER NOT NULL);
+CREATE TABLE orders(id TEXT PRIMARY KEY,sub TEXT NOT NULL,plan TEXT NOT NULL,amount_fen INTEGER NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,upgrade_until INTEGER NOT NULL,delivered INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX one_pending ON orders(sub) WHERE state='pending';
 PRAGMA user_version=5;
 COMMIT;
