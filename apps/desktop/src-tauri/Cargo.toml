@@ -1,7 +1,7 @@
 [package]
 name = "skillto-n-vibe"
 description = "skillto-n-vibe remote desktop client (controller and host in one program)"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2024"
 license = "MIT"
 default-run = "skillto-n-vibe"
@@ -19,6 +19,7 @@ cc = "1"
 pkg-config = "0.3"
 
 [dependencies]
+snv-vibe= {path="../../../crates/vibe"}
 snv-ipc= {path="../../../crates/automation-protocol"}
 rusqlite= {version="0.40",features= ["bundled"] }
 dirs = "7"

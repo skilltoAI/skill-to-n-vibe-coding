@@ -1,0 +1,571 @@
+//! Stdio only. Never forward raw RPC messages, provider errors, credentials or reasoning.
+use super::*;
+use std::process::Stdio;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command},
+};
+
+struct Rpc {
+    _child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+impl Rpc {
+    async fn open(exe: &Path) -> Result<Self> {
+        Self::open_mode(exe, false).await
+    }
+    async fn open_mode(exe: &Path, image: bool) -> Result<Self> {
+        ensure!(exe.is_absolute() && exe.is_file(), "UNSUPPORTED");
+        let mut cmd = Command::new(exe);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        cmd.args([
+            "app-server",
+            "--listen",
+            "stdio://",
+            "-c",
+            "features.apps=false",
+            "-c",
+            "features.shell_tool=false",
+            "-c",
+            "features.unified_exec=false",
+            "-c",
+            if image {
+                "features.image_generation=true"
+            } else {
+                "features.image_generation=false"
+            },
+            "-c",
+            "features.hooks=false",
+            "-c",
+            "features.plugins=false",
+            "-c",
+            "features.memories=false",
+            "-c",
+            "features.multi_agent=false",
+            "-c",
+            "web_search=\"disabled\"",
+        ])
+        .env_remove("OPENAI_BASE_URL")
+        .env_remove("SNV_BINDING")
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("CODEX_API_KEY")
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CODEX_SESSION_ID")
+        .current_dir(std::env::temp_dir())
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        let mut child = cmd.spawn()?;
+        let mut rpc = Self {
+            input: child.stdin.take().unwrap(),
+            output: BufReader::new(child.stdout.take().unwrap()),
+            _child: child,
+        };
+        rpc.request(
+            1,
+            "initialize",
+            json!({"clientInfo":{"name":"snv_vibe","version":"1.0"}}),
+        )
+        .await?;
+        rpc.send(json!({"method":"initialized","params":{}}))
+            .await?;
+        Ok(rpc)
+    }
+    async fn send(&mut self, v: V) -> Result<()> {
+        self.input.write_all(format!("{v}\n").as_bytes()).await?;
+        self.input.flush().await?;
+        Ok(())
+    }
+    async fn next(&mut self) -> Result<V> {
+        let mut line = Vec::new();
+        loop {
+            let b = self.output.fill_buf().await?;
+            ensure!(!b.is_empty(), "OUTCOME_UNKNOWN");
+            let len = b
+                .iter()
+                .position(|c| *c == b'\n')
+                .map_or(b.len(), |i| i + 1);
+            ensure!(line.len() + len <= 24 * 1024 * 1024, "RESPONSE_TOO_LARGE");
+            line.extend_from_slice(&b[..len]);
+            self.output.consume(len);
+            if line.last() == Some(&b'\n') {
+                break;
+            }
+        }
+        let msg: V = serde_json::from_slice(&line)?;
+        // No agent-initiated request can obtain authority through this adapter.
+        if msg["method"].is_string() && !msg["id"].is_null() {
+            self.send(json!({"id":msg["id"],"error":{"code":-32601,"message":"not permitted"}}))
+                .await?;
+            bail!("PERMISSION_DENIED")
+        }
+        Ok(msg)
+    }
+    async fn request(&mut self, id: i64, method: &str, params: V) -> Result<V> {
+        self.send(json!({"id":id,"method":method,"params":params}))
+            .await?;
+        loop {
+            let mut v = self.next().await?;
+            if v["id"] == id {
+                ensure!(v["error"].is_null(), "PROVIDER_FAILED");
+                return Ok(v["result"].take());
+            }
+        }
+    }
+    async fn signed_in(&mut self) -> Result<bool> {
+        let v = self
+            .request(2, "account/read", json!({"refreshToken":false}))
+            .await?;
+        Ok(v["account"]["type"] == "chatgpt")
+    }
+}
+
+// Use the installed binary's advertised protocol, never the receiver's schema.
+pub(super) async fn management_methods(exe: &Path) -> HashSet<String> {
+    async fn probe(exe: &Path) -> Result<HashSet<String>> {
+        ensure!(exe.is_absolute() && exe.is_file(), "UNSUPPORTED");
+        let tmp = tempfile::tempdir()?;
+        let mut cmd = Command::new(exe);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        let status = cmd
+            .args(["app-server", "generate-json-schema", "--out"])
+            .arg(tmp.path())
+            .current_dir(tmp.path())
+            .env_remove("SNV_BINDING")
+            .env_remove("SNV_LAB_ID")
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::null())
+            .status()
+            .await?;
+        ensure!(status.success(), "UNSUPPORTED");
+        let schema: V =
+            serde_json::from_slice(&std::fs::read(tmp.path().join("ClientRequest.json"))?)?;
+        let methods: HashSet<_> = list(&schema["oneOf"])
+            .iter()
+            .flat_map(|v| list(&v["properties"]["method"]["enum"]))
+            .filter_map(|x| x.as_str().map(str::to_owned))
+            .collect();
+        ensure!(methods.contains("thread/read"), "UNSUPPORTED");
+        Ok(methods)
+    }
+    tokio::time::timeout(Duration::from_secs(6), probe(exe))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default()
+}
+
+pub(super) fn index() -> Result<Connection> {
+    let home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|p| p.join(".codex")))
+        .context("UNSUPPORTED")?;
+    ensure!(home.is_absolute(), "UNSUPPORTED");
+    let db = Connection::open_with_flags(
+        home.join("state_5.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .context("UNSUPPORTED")?;
+    db.busy_timeout(Duration::from_millis(250))?;
+    Ok(db)
+}
+pub(super) fn summary(db: &Connection, path: &str, id: &str) -> Result<(bool, Option<String>)> {
+    let (cwd, archived, title): (String, bool, Option<String>) = db.query_row(
+        "SELECT cwd,archived,substr(name,1,96) FROM threads WHERE id=?",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    ensure!(
+        Path::new(&cwd).canonicalize()? == Path::new(path).canonicalize()?,
+        "PERMISSION_DENIED"
+    );
+    Ok((
+        archived,
+        title.filter(|t| {
+            let lower = t.to_lowercase();
+            !t.trim().is_empty()
+                && !t.chars().any(char::is_control)
+                && ![
+                    "sk-",
+                    "bearer ",
+                    "token=",
+                    "api_key=",
+                    "password=",
+                    "-----begin",
+                    "://",
+                ]
+                .iter()
+                .any(|s| lower.contains(s))
+                && !t.split_whitespace().any(|w| w.len() > 32 && w.is_ascii())
+        }),
+    ))
+}
+fn metadata(path: &str, id: &str, check_children: bool) -> Result<(bool, Option<String>)> {
+    let db = index()?;
+    let (cwd, archived, name): (String, bool, Option<String>) = db
+        .query_row(
+            "SELECT cwd,archived,name FROM threads WHERE id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .context("UNSUPPORTED")?;
+    ensure!(
+        Path::new(&cwd).canonicalize()? == canonical_dir(path)?,
+        "PERMISSION_DENIED"
+    );
+    if check_children {
+        let children:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM thread_spawn_edges WHERE parent_thread_id=?1)
+ OR EXISTS(SELECT 1 FROM threads WHERE attached_thread_parent_id=?1 OR
+ CASE WHEN json_valid(source) THEN json_extract(source,'$.subagent.thread_spawn.parent_thread_id')=?1 ELSE 0 END)",[id],|r|r.get(0)).context("UNSUPPORTED")?;
+        ensure!(!children, "UNSUPPORTED");
+    }
+    Ok((archived, name))
+}
+pub(super) fn native_check(path: &str, id: &str, op: &str) -> Result<()> {
+    let (archived, _) = metadata(path, id, op != "session.rename")?;
+    ensure!(archived == (op == "session.restore"), "VERSION_CONFLICT");
+    Ok(())
+}
+pub(super) async fn mutate(
+    host: &Host,
+    g: &str,
+    path: &str,
+    id: &str,
+    op: &str,
+    method: &str,
+    name: Option<&str>,
+) -> Result<()> {
+    native_check(path, id, op)?;
+    let mut rpc = Rpc::open(&host.exe).await?;
+    let info = rpc
+        .request(
+            2,
+            "thread/read",
+            json!({"threadId":id,"includeTurns":false}),
+        )
+        .await
+        .context("UNSUPPORTED")?;
+    let thread = &info["thread"];
+    ensure!(
+        thread["id"] == id
+            && Path::new(field(thread, "cwd")?).canonicalize()? == canonical_dir(path)?,
+        "PERMISSION_DENIED"
+    );
+    ensure!(
+        matches!(
+            thread["status"]["type"].as_str(),
+            Some("notLoaded" | "idle")
+        ),
+        "SESSION_BUSY"
+    );
+    let mut args = json!({"threadId":id});
+    if let Some(n) = name {
+        args["name"] = json!(n);
+    }
+    native_check(path, id, op)?;
+    ensure!(
+        !host.state.lock().unwrap().revoked.contains(g),
+        "AUTH_CHANGED"
+    );
+    rpc.request(3, method, args)
+        .await
+        .context("OUTCOME_UNKNOWN")?;
+    for _ in 0..8 {
+        if let Ok((archived, title)) = metadata(path, id, false)
+            && archived == (op == "session.archive")
+            && name.is_none_or(|n| title.as_deref() == Some(n))
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    bail!("OUTCOME_UNKNOWN")
+}
+
+pub async fn models(exe: &Path) -> Result<Vec<V>> {
+    tokio::time::timeout(Duration::from_secs(18),async{
+        let mut rpc=Rpc::open(exe).await?;
+        let available=rpc.signed_in().await?;
+        let mut models=vec![];
+        let mut default_model=None;
+        let mut cursor=V::Null;
+        for n in 0..8{
+            let page=rpc.request(3+n,"model/list",json!({"limit":100,"cursor":cursor})).await?;
+            for m in list(&page["data"]){
+                if m["hidden"]==true {continue;}
+                let id=field(m,"model")?;
+                if id==native_image::ID {continue;}
+                if m["isDefault"]==true {default_model=Some(id.to_owned());}
+                models.push(json!({"id":id,"source":"builtin","name":m["displayName"].as_str().unwrap_or(id),"mode":"agent","available":available,"evidence":"model/list","capabilities":["text"],"inputModalities":m["inputModalities"]}));
+            }
+            cursor=page["nextCursor"].clone();
+            if cursor.is_null(){break}
+        }
+        if available && let Some(base)=default_model
+            && let Ok(Ok(caps))=tokio::time::timeout(Duration::from_secs(3),rpc.request(12,"modelProvider/capabilities/read",json!({}))).await
+            && caps["imageGeneration"]==true {
+            models.push(json!({"id":native_image::ID,"name":"Codex · Image Generation","baseModelId":base,"source":"builtin","capabilities":["image"],"mode":"agent","available":true,"requiresApproval":true,"evidence":"modelProvider/capabilities/read"}));
+        }
+        Ok(models)
+    }).await?
+}
+
+pub(super) async fn run(
+    host: &Host,
+    id: &str,
+    exe: &Path,
+    cwd: &Path,
+    model: &str,
+    prompt: &str,
+    native: Option<String>,
+) -> Result<()> {
+    let mut rpc = Rpc::open(exe).await?;
+    ensure!(rpc.signed_in().await?, "LOGIN_REQUIRED");
+    let cfg = rpc
+        .request(3, "config/read", json!({"cwd":cwd,"includeLayers":false}))
+        .await?;
+    let mut overrides = json!({"features.apps":false,"features.shell_tool":false,"features.unified_exec":false,"features.multi_agent":false,"features.image_generation":false,"web_search":"disabled"});
+    for name in cfg["config"]["mcp_servers"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.keys())
+    {
+        ensure!(
+            name.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "UNSUPPORTED"
+        );
+        overrides[format!("mcp_servers.{name}.enabled")] = json!(false);
+    }
+    let mut params = json!({"model":model,"cwd":cwd,"sandbox":"read-only","approvalPolicy":"untrusted","approvalsReviewer":"user","config":overrides,"developerInstructions":"Reply with text only. Do not use tools, files, commands, network or external actions. Never disclose secrets."});
+    let requested = native.clone();
+    let method = if let Some(s) = native {
+        params["threadId"] = json!(s);
+        "thread/resume"
+    } else {
+        "thread/start"
+    };
+    let session = rpc.request(4, method, params).await?;
+    ensure!(
+        session["sandbox"]["type"] == "readOnly"
+            && session["sandbox"]["networkAccess"] != true
+            && session["model"] == model
+            && session["approvalPolicy"] == "untrusted",
+        "UNSUPPORTED"
+    );
+    ensure!(
+        Path::new(field(&session, "cwd")?).canonicalize()? == cwd.canonicalize()?,
+        "PERMISSION_DENIED"
+    );
+    let tid = field(&session["thread"], "id")?;
+    ensure!(
+        requested.as_deref().is_none_or(|s| s == tid),
+        "PERMISSION_DENIED"
+    );
+    host.started(id, tid)?;
+    let start=rpc.request(5,"turn/start",json!({"threadId":tid,"input":[{"type":"text","text":prompt}],"sandboxPolicy":{"type":"readOnly","networkAccess":false},"approvalPolicy":"untrusted","approvalsReviewer":"user"})).await?;
+    let turn = field(&start["turn"], "id")?;
+    let mut emitted = false;
+    loop {
+        let msg = rpc.next().await?;
+        let p = &msg["params"];
+        if p["threadId"] != tid {
+            continue;
+        }
+        if p["turnId"].is_string() && p["turnId"] != turn {
+            continue;
+        }
+        match msg["method"].as_str().unwrap_or_default() {
+            "item/agentMessage/delta" => {
+                host.emit(id, json!({"type":"text","text":field(p,"delta")?}))?;
+                emitted = true;
+            }
+            "item/completed" if p["item"]["type"] == "agentMessage" => {
+                if !emitted {
+                    host.emit(id, json!({"type":"text","text":field(&p["item"],"text")?}))?;
+                }
+                emitted = false;
+            }
+            "item/started"
+                if !matches!(
+                    p["item"]["type"].as_str(),
+                    Some(
+                        "reasoning" | "agentMessage" | "userMessage" | "plan" | "contextCompaction"
+                    )
+                ) =>
+            {
+                bail!("PERMISSION_DENIED")
+            }
+            "turn/completed" if p["turn"]["id"] == turn => {
+                ensure!(p["turn"]["status"] == "completed", "PROVIDER_FAILED");
+                return Ok(());
+            }
+            "error" if p["willRetry"] != true => bail!("PROVIDER_FAILED"),
+            _ => {}
+        }
+    }
+}
+
+pub(super) async fn generate(
+    host: &Host,
+    id: &str,
+    exe: &Path,
+    base: &str,
+    prompt: &str,
+) -> Result<()> {
+    // Never resume a text thread or use a shared project as the generation cwd.
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().canonicalize()?;
+    let mut rpc = Rpc::open_mode(exe, true).await?;
+    ensure!(rpc.signed_in().await?, "LOGIN_REQUIRED");
+    let caps = rpc
+        .request(3, "modelProvider/capabilities/read", json!({}))
+        .await?;
+    ensure!(caps["imageGeneration"] == true, "UNSUPPORTED");
+    let cfg = rpc
+        .request(4, "config/read", json!({"cwd":cwd,"includeLayers":false}))
+        .await?;
+    let provider = &cfg["config"]["model_provider"];
+    ensure!(
+        (provider.is_null() || provider == "openai")
+            && cfg["config"]["model_providers"]["openai"].is_null()
+            && cfg["config"]["openai_base_url"].is_null(),
+        "UNSUPPORTED"
+    );
+    let mut config = json!({"features.apps":false,"features.shell_tool":false,"features.unified_exec":false,
+        "features.multi_agent":false,"features.image_generation":true,"features.hooks":false,"features.plugins":false,
+        "features.memories":false,"web_search":"disabled","notify":[]});
+    for group in ["mcp_servers", "plugins"] {
+        for name in cfg["config"][group]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.keys())
+        {
+            ensure!(
+                name.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_@".contains(&b)),
+                "UNSUPPORTED"
+            );
+            config[format!("{group}.{name}.enabled")] = json!(false);
+        }
+    }
+    let session=rpc.request(5,"thread/start",json!({
+        "model":base,"modelProvider":"openai","ephemeral":true,"cwd":cwd,
+        "sandbox":"read-only","approvalPolicy":"untrusted","approvalsReviewer":"user","config":config,
+        "developerInstructions":"Use only the built-in image generation tool once. Generate one PNG from text. Never access files or use any other tools, commands, integrations, or network actions."
+    })).await?;
+    ensure!(
+        session["sandbox"]["type"] == "readOnly"
+            && session["sandbox"]["networkAccess"] == false
+            && session["approvalPolicy"] == "untrusted"
+            && session["model"] == base
+            && session["modelProvider"] == "openai"
+            && session["thread"]["ephemeral"] == true
+            && Path::new(field(&session, "cwd")?).canonicalize()? == cwd,
+        "UNSUPPORTED"
+    );
+    let tid = field(&session["thread"], "id")?;
+    {
+        let mut s = host.state.lock().unwrap();
+        ensure!(s.jobs.contains_key(id), "AUTH_CHANGED");
+        Host::transition(&mut s, id, "running", None)?;
+    }
+    let start=rpc.request(6,"turn/start",json!({"threadId":tid,"input":[{"type":"text","text":prompt}],
+        "sandboxPolicy":{"type":"readOnly","networkAccess":false},"approvalPolicy":"untrusted","approvalsReviewer":"user"})).await?;
+    let turn = field(&start["turn"], "id")?;
+    let mut image = None;
+    let mut active = None;
+    loop {
+        let msg = rpc.next().await?;
+        let p = &msg["params"];
+        if p["threadId"] != tid {
+            continue;
+        }
+        match msg["method"].as_str().unwrap_or_default() {
+            "item/started" | "item/completed" if p["turnId"] == turn => {
+                let item = &p["item"];
+                match item["type"].as_str() {
+                    Some("imageGeneration") => {
+                        let key = field(item, "id")?;
+                        if msg["method"] == "item/started" {
+                            ensure!(active.is_none(), "PROVIDER_FAILED");
+                            active = Some(key.to_owned());
+                            host.emit(id, json!({"type":"progress","stage":"image_generation"}))?;
+                        } else {
+                            ensure!(
+                                image.is_none() && active.as_deref().is_none_or(|v| v == key),
+                                "PROVIDER_FAILED"
+                            );
+                            image = Some(native_image::decode(item)?);
+                        }
+                    }
+                    Some(
+                        "reasoning" | "agentMessage" | "userMessage" | "plan" | "contextCompaction",
+                    ) => {}
+                    _ => bail!("PERMISSION_DENIED"),
+                }
+            }
+            "turn/completed" if p["turn"]["id"] == turn => {
+                ensure!(p["turn"]["status"] == "completed", "PROVIDER_FAILED");
+                return host.save_image(id, image.context("UNSUPPORTED")?);
+            }
+            "error" if p["willRetry"] != true => bail!("PROVIDER_FAILED"),
+            _ => {}
+        }
+    }
+}
+
+pub(super) async fn history(exe: &Path, tid: &str, cwd: &Path) -> Result<Vec<V>> {
+    let mut rpc = Rpc::open(exe).await?;
+    let v = rpc
+        .request(
+            3,
+            "thread/read",
+            json!({"threadId":tid,"includeTurns":true}),
+        )
+        .await?;
+    ensure!(
+        v["thread"]["id"] == tid
+            && Path::new(field(&v["thread"], "cwd")?).canonicalize()? == cwd.canonicalize()?,
+        "PERMISSION_DENIED"
+    );
+    let mut rows = vec![];
+    for turn in list(&v["thread"]["turns"]) {
+        for item in list(&turn["items"]) {
+            let (role, text) = match item["type"].as_str() {
+                Some("agentMessage") => (
+                    "assistant",
+                    item["text"].as_str().unwrap_or_default().to_owned(),
+                ),
+                Some("userMessage") => (
+                    "user",
+                    list(&item["content"])
+                        .iter()
+                        .filter(|v| v["type"] == "text")
+                        .filter_map(|v| v["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                _ => continue,
+            };
+            let mut chars = text.chars().peekable();
+            let mut part = 0;
+            loop {
+                let chunk = chars.by_ref().take(3000).collect::<String>();
+                let more = chars.peek().is_some();
+                rows.push(json!({"role":role,"text":chunk,"part":part,"continued":more,"updatedAt":turn["startedAt"].as_i64().and_then(|ts|ts.checked_mul(1000))}));
+                if !more {
+                    break;
+                }
+                part += 1;
+            }
+        }
+    }
+    Ok(rows)
+}

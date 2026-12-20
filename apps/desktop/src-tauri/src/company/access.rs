@@ -22,7 +22,7 @@ fn vault_key(a: &Auth, d: &str, id: &str) -> Result<String> {
         hash(&format!("{}:{d}:{id}", owner(a)?))
     ))
 }
-fn records(a: &Auth, d: &str) -> Result<Vec<V>> {
+pub(super) fn records(a: &Auth, d: &str) -> Result<Vec<V>> {
     let c = db()?;
     let mut st =
         c.prepare("SELECT meta FROM credentials WHERE owner=? AND peer=? ORDER BY rowid DESC")?;
@@ -120,6 +120,9 @@ pub(super) fn local(a: &Auth, t: &Ticket) -> Result<String> {
         ),
         "口令未授权该业务或端口"
     );
+    if r.kind == "vibe" {
+        ensure!(g["vibe"]["recipient"] == t.src, "PERMISSION_DENIED");
+    }
     saved(&vault_key(a, "", &r.credential)?)?.context("口令不可用")
 }
 pub(super) fn peer(
@@ -143,11 +146,18 @@ pub(super) fn peer(
     if svc.is_some() {
         bail!("没有允许此协议及端口的口令")
     }
+    ensure!(k != "vibe", "PERMISSION_DENIED");
     let raw = saved(&peer_key(a, d, k)?)?.context("PASSWORD_REQUIRED")?;
     Ok(serde_json::from_str(&raw)?)
 }
 fn valid(s: &V, d: &str, g: &V) -> bool {
-    s["pairAccess"].as_array().is_some_and(|v| {
+    s[if g["caps"] == json!(["vibe"]) {
+        "vibePairs"
+    } else {
+        "pairAccess"
+    }]
+    .as_array()
+    .is_some_and(|v| {
         v.iter()
             .any(|r| r["device"] == d && r["credential"] == g["id"])
     })
@@ -178,6 +188,9 @@ pub(super) fn summary(a: &Auth, s: &mut V) -> Result<()> {
                 if grants.iter().any(|g| permits(g, kind, None)) || (k != "mapping" && cached) {
                     caps.push(k)
                 }
+            }
+            if grants.iter().any(|g| permits(g, "vibe", None)) {
+                caps.push("vibe");
             }
             peers[d] = json!({"caps":caps,"grants":grants,"legacy":legacy});
         }
@@ -223,7 +236,13 @@ pub(super) async fn pair(a: &Auth, d: &str, pwd: &str) -> Result<V> {
                     .as_ref()
                     .is_some_and(|current| current.session["id"] == a.session["id"])
                 {
-                    if let Some(rows) = c.snapshot["pairAccess"].as_array_mut() {
+                    if let Some(rows) = c.snapshot[if g["caps"] == json!(["vibe"]) {
+                        "vibePairs"
+                    } else {
+                        "pairAccess"
+                    }]
+                    .as_array_mut()
+                    {
                         rows.push(json!({"device":d,"credential":g["id"]}));
                     }
                 }
@@ -264,6 +283,12 @@ pub(super) async fn poll(
             for mut g in records(a, "")? {
                 if g["enabled"] != true {
                     continue;
+                }
+                if g["caps"] == json!(["vibe"]) {
+                    if g["vibe"]["recipient"] != q["src"] {
+                        continue;
+                    }
+                    g = json!({"id":g["id"],"caps":["vibe"],"enabled":true,"recipient":q["src"]});
                 }
                 let key = vault_key(a, "", field(&g, "id")?)?;
                 if let Some(pwd) = saved(&key)? {
@@ -316,7 +341,14 @@ fn edit(a: &Auth, v: &V, remove: bool) -> Result<Vec<String>> {
         let name = field(v, "name")?.trim();
         ensure!(!name.is_empty() && name.chars().count() <= 40);
         let caps = v["caps"].as_array().context("权限")?;
-        ensure!(!caps.is_empty() && caps.iter().all(|s| CAPS.iter().any(|k| s == k)));
+        let vibe = v["caps"] == json!(["vibe"]);
+        ensure!(vibe || (!caps.is_empty() && caps.iter().all(|s| CAPS.iter().any(|k| s == k))));
+        if let Some(o) = old {
+            ensure!(has(o, "caps", "vibe") == vibe, "请新建独立口令");
+        }
+        if vibe {
+            ensure!(v["vibe"]["recipient"].is_string());
+        }
         if has(v, "caps", "mapping") {
             let ports = field(v, "ports")?;
             ensure!(
@@ -345,7 +377,11 @@ fn edit(a: &Auth, v: &V, remove: bool) -> Result<Vec<String>> {
                 )
             }
         }
-        let g = json!({"id":format!("v2-{}",&nonce()[..32]),"name":name,"caps":caps,"enabled":v["enabled"]!=false,"ports":v["ports"],"protocols":v["protocols"]});
+        let mut g = json!({"id":format!("v2-{}",&nonce()[..32]),"name":name,"caps":caps,"enabled":v["enabled"]!=false,"ports":v["ports"],"protocols":v["protocols"]});
+        if vibe {
+            g["vibe"] = v["vibe"].clone();
+            g["vibe"]["id"] = g["id"].clone();
+        }
         insert(a, "", &g, &pass)?;
     }
     let mut changed = vec![];
@@ -364,7 +400,15 @@ pub(super) async fn dispatch(op: &str, v: V) -> Result<Value> {
         "pair" => return pair(&a, field(&v, "target")?, field(&v, "password")?).await,
         "generate" => return Ok(json!(random())),
         "edit" | "delete" => {
+            let mut v = v;
+            if op == "edit" && v["caps"] == json!(["vibe"]) {
+                v["vibe"] = vibe_client::scope(&v["vibe"]).await?;
+                ensure!(owner(&auth()?)? == owner(&a)?, "AUTH_CHANGED");
+            }
             let changed = edit(&a, &v, op == "delete")?;
+            for id in &changed {
+                vibe_client::revoke(id)?;
+            }
             let ids = {
                 let mut c = CLIENT.lock().unwrap();
                 let ids = c
@@ -403,6 +447,9 @@ pub(super) async fn dispatch(op: &str, v: V) -> Result<Value> {
             let _guard = CHANGE.lock().unwrap();
             for g in records(&a, d)? {
                 if op == "remove" || g["id"] == v["id"] {
+                    if g["caps"] == json!(["vibe"]) {
+                        vibe_client::forget(field(&g, "id")?)?;
+                    }
                     erase_record(&a, d, &g)?
                 }
             }
@@ -441,6 +488,23 @@ fn scoped_credentials_isolate_business_and_ports() {
     assert_eq!(random().len(), 12);
 }
 
+#[test]
+fn vibe_never_inherits_legacy_pairing() {
+    let g = json!({"id":"grant","caps":["vibe"],"enabled":true});
+    let old =
+        json!({"devices":[{"id":"d","mine":1}],"pairAccess":[{"device":"d","credential":"grant"}]});
+    assert!(!valid(&old, "d", &g));
+    assert!(permits(&g, "vibe", None));
+    for k in [
+        "desktop", "terminal", "files", "upload", "forward", "reverse",
+    ] {
+        assert!(!permits(&g, k, None));
+    }
+    let s = json!({"vibePairs":[{"device":"d","credential":"grant"}]});
+    assert!(valid(&s, "d", &g));
+    assert!(!valid(&s, "other", &g));
+    assert!(!valid(&s, "d", &json!({"id":"grant","caps":["desktop"]})));
+}
 #[test]
 fn ownership_alone_does_not_keep_revoked_credentials() {
     let mut s =

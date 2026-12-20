@@ -1,0 +1,84 @@
+# Happy ↔ skillto-n-vibe / V1
+
+联调规范，功能以实际返回为准。启动 `snv-mcp --stdio --profile happy`，通过子进程环境传 SNV_BINDING（64 位本机绑定密钥，只由用户绑定，不放 argv、聊天、日志）。保留以下九个 V1 工具，支持管理的版本另有 [snv_vibe_manage](vibe-crud.md)。MCP initialize、tools/list、tools/call，逐行 JSON-RPC。优先读 result.structuredContent，回退 JSON.parse(result.content[0].text)。不要把目录或历史自动注入模型上下文。
+
+成功与失败外层如下。下文返回仅列 data。每次可带 requestId（字符串，至多 128 字节）。所有时间均为 Unix 毫秒。
+```json
+{"ok":true,"requestId":"r1","data":{}}
+{"ok":false,"requestId":"r2","error":{"code":"AUTH_CHANGED","message":"AUTH_CHANGED","retryable":false}}
+```
+
+## 当前实现
+
+- 配对按有向设备对保存。一个有效版本可选多工具，主工具在授权根，附加工具位于 extra 数组。每项有独立的工具、模型、项目、会话和操作白名单。接收设备、提供设备、登录、控制面上限、本机授权及当前连接必须同时有效。撤权、离线或更换 revision 立即清空旧缓存。
+- 目录中的 tools[].actions 决定该工具能做什么。顶层 actions 是并集，仅用于概览。单工具旧响应没有工具级 actions 时可回退到顶层。项目、会话和任务 ID 都是不透明字符串。项目 ID 在不同工具之间不可互用。
+- Codex 的 model/list、Claude 的 supportedModels 和 ACP initialize 后的 agy models 属于不同证据。available 表示允许尝试。工具支持图像输入不能证明能生成图像。mode=agent 只能通过 create 调用。ACP 暂只列目录，不执行任务。Claude 枚举需要本机逐次确认，新任务和续聊逐次审批，允许续聊时才持久化，不开放原生完整历史。
+- 历史仅支持有授权的 Codex 用户及助手文本，单条超过 3000 字符按 part 从零分段，continued=true 表示下一段属于同一条。工具参数、思考与附件不返回。只展示提供者逐条选择的旧会话与该授权创建的新会话。同账号的其他设备不会自动获得此授权。
+- Windows 临时联调用 SNV_LAB_ID 定位拒绝外部连接的命名管道，错误时禁止回退到正式客户端。生产绑定不传这个环境变量。[验证和限制](verification/vibe/README.md)。
+
+## 目录
+- snv_vibe_catalog 参数 `{}`。每项代表一个已授权设备授权版本。无授权返回空。离线、撤权时清空该项派生目录。仅当 online、model.available 和 actions 均允许时创建。mode=agent 不支持裸 OpenAI 请求。
+```json
+{"devices":[{"deviceId":"123456789","name":"A","online":true,"grantId":"v2-…","revision":"v2-…","route":"direct","tools":[{"id":"codex","name":"Codex","actions":["titles","create","continue"],"projectCount":1,"models":[{"source":"builtin","id":"example","name":"Example","available":true,"mode":"agent","capabilities":["text"]}]}],"actions":["titles","create","continue"]}]}
+```
+以下调用均必带三元组 deviceId、grantId、revision。均为字符串，按原值传回。每次编辑轮换授权 ID。工具字段为 toolId，ID 不解析，不以机器名、目录或标题作为标识。
+
+- snv_vibe_projects 三元组 + toolId，选填 cursor、query 字符串。每页最多 5 条，nextCursor 为 null 即结束。仅 projects 支持 toolId="*" 按设备跨工具合并排序，每条返回实际 toolId。使用仅支持具体工具名的 Happy 版本时按工具分别请求。会话、创建和历史必须传具体 toolId。
+```json
+{"deviceId":"123456789","grantId":"v2-…","revision":"v2-…","toolId":"codex"}
+{"items":[{"toolId":"codex","projectId":"p1","name":"demo","path":null,"updatedAt":1797672000000}],"nextCursor":null}
+```
+- snv_vibe_sessions 同 projects，另必带 projectId。actions 可按会话进一步缩小。
+```json
+{"items":[{"sessionId":"s1","title":"示例","updatedAt":1797672000000,"actions":["continue"]}],"nextCursor":null}
+```
+
+## 任务
+- snv_vibe_create 三元组 + toolId、modelId、projectId、prompt、requestId（必填，客户端生成 UUID，重试必须原值原参数）。续聊另传 sessionId。新建省略 sessionId。禁止传命令、密钥、目录、任意端点。
+```json
+{"deviceId":"123456789","grantId":"v2-…","revision":"v2-…","toolId":"codex","modelId":"example","projectId":"p1","prompt":"你好","requestId":"unique-1"}
+{"taskId":"t1","state":"queued","sessionId":null}
+```
+- snv_vibe_status、snv_vibe_cancel 三元组 + taskId。返回同 create。state 为 queued/running/completed/failed/cancelled/unknown。完成后取 sessionId 续聊。取消不保证已发生的外部操作可撤销。
+- snv_vibe_events 三元组 + taskId + afterSeq（非负整数，初始 0），立即返回，空时建议 500–1000ms 后再轮询。按 taskId+seq 去重，处理后推进游标。终态且 more=false 后停止。
+```json
+{"items":[{"seq":1,"type":"state","state":"running"},{"seq":2,"type":"text","text":"你好"},{"seq":3,"type":"state","state":"completed"}],"state":"completed","sessionId":"s1","more":false}
+```
+等待审批时 type=progress、stage=awaiting_approval。一次性令牌只在提供端本机可见。90 秒超时或拒绝后记录 denied 并使任务失败，批准记录 approved。收到 image_generation 表示已进入图片生成。未知事件跳过并推进游标。
+- snv_vibe_history 三元组 + toolId、projectId、sessionId，选填 cursor。需 history 授权。返回 `{"items":[{"role":"assistant","text":"你好","updatedAt":1797672000000}],"nextCursor":null}`。
+- snv_vibe_artifacts 三元组 + taskId。返回 `{"items":[{"artifactId":"a1","name":"output.png","mime":"image/png","size":123}]}`。另传 artifactId 和 offset（字节，起始 0）取块，返回 `{"base64":"…","nextOffset":null}`。禁止直接打开 HTML 或拼接提供端路径。
+
+## Codex 内建生图
+
+只在 ChatGPT 登录、model/list 有可见默认模型且 modelProvider/capabilities/read 明确返回 imageGeneration=true 时列出单独的能力项。模型 ID 是 Vibe 的固定标识，底层使用提供端已列举的默认模型。示例中的 baseModelId 仅演示字段格式。
+
+```json
+{"id":"codex:image_generation","source":"builtin","name":"Codex · Image Generation","baseModelId":"example","mode":"agent","available":true,"capabilities":["image"],"requiresApproval":true,"evidence":"modelProvider/capabilities/read"}
+```
+
+接收端只在授权目录同时含该项与 create 时展示生图操作。每次新建，不传 sessionId。调用示例为
+
+```json
+{"deviceId":"123456789","grantId":"v2-…","revision":"v2-…","toolId":"codex","modelId":"codex:image_generation","projectId":"p1","prompt":"一把蓝色陶瓷茶壶","requestId":"image-unique-1"}
+```
+
+每次由提供端人工审批。审批后重查能力，使用空临时目录、独立只读临时线程、关闭外部工具、命令与网络工具。文本路径保持 features.image_generation=false。只接受同线程同轮次 item/completed 的 imageGeneration、成功状态、无 failure、无输入图、可解码的单张内联 PNG 和成功的 turn/completed。只有 fileId、savedPath、链接或文字时不能作为成品。没有按路径取图的后备操作。旧独立媒体授权、视频和本地模型均不执行。
+
+```json
+{"type":"artifact","seq":6,"artifactId":"a1","name":"output.png","mime":"image/png","size":86214}
+```
+
+任务完成后按 taskId 查询产物列表，再按 nextOffset 分块读取。单张不超过 16 MiB，块大小至多 48 KiB。拒绝越界、跨任务或已撤权的请求。接收端应校验总大小及格式，不执行 HTML 或脚本。
+
+## SDK 隔离失败
+
+Claude 适配器只接收经本机批准的单轮。SDK 初始化时 plugins、tools、mcp_servers 必须是明确的空数组。收到插件、工具、MCP 或无法确认隔离时，分别返回 CLAUDE_PLUGINS_ACTIVE、CLAUDE_TOOLS_ACTIVE、CLAUDE_MCP_ACTIVE、CLAUDE_ISOLATION_UNVERIFIED。事件在终态 failed 之前记录，不传插件名称与内容。初始化消息可能晚于任务提交，拒绝回传无法证明供应商尚未执行。收到错误后不要自动重试。
+
+```json
+{"items":[{"seq":4,"type":"error","code":"CLAUDE_PLUGINS_ACTIVE","retryable":false},{"seq":5,"type":"state","state":"failed"}],"state":"failed","more":false}
+```
+
+消费方应先展示具体错误，再展示任务终态。提供端本机同步显示[隔离检查提示](verification/vibe/isolation.png)。应用重启或提供端关闭后不保留界面通知，任务事件按原有授权控制。
+
+## 错误
+INVALID_ARGUMENT、BINDING_REQUIRED、CLIENT_NOT_RUNNING、LOGIN_REQUIRED、MCP_DISABLED、DEVICE_UNAVAILABLE、AUTH_CHANGED、PERMISSION_DENIED、UNSUPPORTED、SESSION_BUSY、OUTCOME_UNKNOWN、IDEMPOTENCY_CONFLICT。未支持的操作必须返回错误，不模拟成功。权限错误立即清空相关缓存。连接失败不自动切中继。结果未知仅允许同 requestId 原样核对，不新建请求。

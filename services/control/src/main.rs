@@ -1,6 +1,8 @@
 mod membership;
 mod pairing;
 mod relay;
+#[cfg(test)]
+mod vibe_tests;
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json, Router,
@@ -88,7 +90,7 @@ fn rows(c: &Connection, q: &str, args: impl rusqlite::Params) -> Result<V> {
 impl Db {
     fn new(sql: Connection, admin: String, cert: String, addr: String) -> Result<Self> {
         let version: i64 = sql.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!((0..=7).contains(&version), "unsupported database version");
+        ensure!((0..=8).contains(&version), "unsupported database version");
         if version == 0 {
             sql.execute_batch(include_str!("../../../migrations/001.sql"))?;
         }
@@ -109,6 +111,9 @@ impl Db {
         }
         if version < 7 {
             sql.execute_batch(include_str!("../../../migrations/007.sql"))?;
+        }
+        if version < 8 {
+            sql.execute_batch(include_str!("../../../migrations/008.sql"))?;
         }
         sql.execute("DELETE FROM device_logins WHERE expires<=unixepoch()", [])?;
         let auth = sql.prepare("SELECT digest,device,l.sub,expires FROM device_logins l JOIN devices d ON d.id=l.device AND d.sub=l.sub JOIN users u ON u.sub=l.sub WHERE NOT EXISTS(SELECT 1 FROM login_denials WHERE (scope='user' AND subject=l.sub) OR (scope='device' AND subject=l.device))")?
@@ -139,7 +144,9 @@ impl Db {
         membership::allows(&self.sql, &sub, &r.route)?;
         let (_, b) = self.policy(&r.target)?;
         r.check(a, b)?;
-        if r.credential.starts_with("v2-") {
+        if r.kind == "vibe" {
+            ensure!(self.sql.query_row("SELECT EXISTS(SELECT 1 FROM vibe_pairs WHERE host=? AND src=? AND recipient=? AND credential=?)",params![r.target,src,sub,r.credential],|row|row.get::<_,bool>(0))?,"vibe pairing required");
+        } else if r.credential.starts_with("v2-") {
             ensure!(self.sql.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND (sub=?2 OR EXISTS(SELECT 1 FROM paired_access WHERE device=?1 AND recipient=?2 AND credential=?3)))",params![r.target,sub,r.credential],|row|row.get::<_,bool>(0))?,"re-pair required");
         }
         if let Some(s) = inline_service(src, r)? {
@@ -295,6 +302,12 @@ impl Db {
                 };
                 ensure!(n == 1);
                 let deny_login = !enabled || p & LOGIN as u64 == 0;
+                if v["vibeAdmin"] == true {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO vibe_ceiling VALUES(?,?,?)",
+                        params![scope, id, p as u32 & (VIBE_USE | VIBE_HOST)],
+                    )?;
+                }
                 if deny_login {
                     tx.execute(
                         if scope == "user" {
@@ -411,12 +424,15 @@ impl Db {
                 .collect();
             return Ok(
                 json!({"enabled":true,"cert":self.cert,"relay":self.addr,"id":id,"policy":p,"tickets":tickets,"active":active,
+ "vibeVersion":1,"vibeInbound":rows(c,"SELECT src AS device,credential FROM vibe_pairs WHERE host=?",[id])?,"vibePairs":rows(c,"SELECT host AS device,credential FROM vibe_pairs WHERE src=? AND recipient=?",params![id,user.sub])?,
  "pairVersion":2,"pairRequests":self.pending(id),"pairAccess":rows(c,"SELECT device,credential FROM paired_access WHERE recipient=?",[&user.sub])?,
  "shareCode":code,
  "shares":rows(c,"SELECT s.device,u.name,s.created,s.grant_id AS grantId FROM device_shares s JOIN devices d ON d.id=s.device JOIN users u ON u.sub=s.recipient WHERE d.sub=?", [&user.sub])?,
- "devices":rows(c,"SELECT d.id,d.name,d.last_seen,d.platform,d.pair_version,d.sub=?1 AS mine FROM devices d JOIN users u USING(sub)
+ "devices":rows(c,"SELECT d.id,d.name,d.last_seen,d.platform,d.pair_version,d.sub=?1 AS mine,
+ (d.sub<>?1 AND NOT EXISTS(SELECT 1 FROM device_shares s WHERE s.device=d.id AND s.recipient=?1) AND NOT EXISTS(SELECT 1 FROM paired_access p WHERE p.device=d.id AND p.recipient=?1)) AS vibe_only
+ FROM devices d JOIN users u USING(sub)
  WHERE d.enabled AND u.enabled AND (d.policy & u.policy & 1) != 0
- AND (d.sub=?1 OR EXISTS(SELECT 1 FROM device_shares s WHERE s.device=d.id AND s.recipient=?1) OR EXISTS(SELECT 1 FROM paired_access p WHERE p.device=d.id AND p.recipient=?1)) ORDER BY d.name,d.id",[&user.sub])?,
+ AND (d.sub=?1 OR EXISTS(SELECT 1 FROM device_shares s WHERE s.device=d.id AND s.recipient=?1) OR EXISTS(SELECT 1 FROM paired_access p WHERE p.device=d.id AND p.recipient=?1) OR (?3 AND EXISTS(SELECT 1 FROM vibe_pairs v WHERE v.host=d.id AND v.recipient=?1 AND v.src=?2))) ORDER BY d.name,d.id",params![user.sub,id,v["vibeVersion"]==1])?,
  "services":rows(c,"SELECT * FROM services WHERE active AND (owner=? OR grantee=?)",(id,id))?,
  "traffic":rows(c,"SELECT * FROM traffic WHERE sub=? ORDER BY month DESC LIMIT 200",[&user.sub])?,
  "membership":membership::current(c,&user.sub)?, "plans":membership::plans(),
@@ -439,6 +455,37 @@ impl Db {
             return self.pair_call(&user, op, v);
         }
         match op {
+            "vibePolicy" => {
+                let bits = VIBE_HOST | VIBE_USE;
+                let mask = u32::try_from(num(v, "mask")?)?;
+                ensure!(mask & !bits == 0);
+                let tx = c.unchecked_transaction()?;
+                for (scope, key) in [("user", &user.sub), ("device", id)] {
+                    let ceiling = tx
+                        .query_row(
+                            "SELECT mask FROM vibe_ceiling WHERE scope=? AND subject=?",
+                            params![scope, key],
+                            |r| r.get::<_, u32>(0),
+                        )
+                        .optional()?
+                        .unwrap_or(bits);
+                    ensure!(mask as u32 & !ceiling == 0, "disabled by administrator");
+                }
+                tx.execute(
+                    "UPDATE users SET policy=policy|? WHERE sub=?",
+                    params![mask, user.sub],
+                )?;
+                ensure!(
+                    tx.execute(
+                        "UPDATE devices SET policy=(policy & ?) | ? WHERE id=? AND sub=?",
+                        params![!bits, mask, id, user.sub]
+                    )? == 1
+                );
+                audit(&tx, id, "vibePolicy", &mask.to_string())?;
+                tx.commit()?;
+                self.sweep()?;
+                return Ok(json!({"mask":mask}));
+            }
             "rename" => {
                 let name = field(v, "name")?.trim();
                 ensure!(
@@ -525,7 +572,12 @@ impl Db {
                 let r: Request = serde_json::from_value(v.clone())?;
                 let service = self.validate(id, &r)?;
                 ensure!(
-                    self.live.values().filter(|s| s.a.src == *id).count() < 32,
+                    self.live
+                        .values()
+                        .filter(|s| s.a.src == *id
+                            && (s.a.request.kind == "vibe") == (r.kind == "vibe"))
+                        .count()
+                        < if r.kind == "vibe" { 20 } else { 32 },
                     "too many sessions"
                 );
                 let sid = nonce();

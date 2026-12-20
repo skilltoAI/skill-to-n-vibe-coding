@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/airhand-link","crates/local-broker","services/control", "crates/network"]
+members = ["crates/airhand-link","crates/local-broker","services/control", "crates/network","crates/vibe"]
+exclude = ["crates/automation-protocol"]
 resolver = "3"
 
 [profile.dev]

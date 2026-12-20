@@ -93,7 +93,8 @@ async fn serve(
         let hello = read(&mut stream, 1024).await?;
         let profile = profile(&hello)?;
         let n = field(&hello, "nonce")?;
-        let key = saved(&format!("mcp-{profile}"))?.context("binding")?;
+        let binding = binding_name(profile)?;
+        let key = saved(&binding)?.context("binding")?;
         let challenge = nonce();
         write(&mut stream, &sign(&key, "hello", n, &json!(challenge))?).await?;
         let raw =
@@ -113,7 +114,19 @@ async fn serve(
             owner: owner.into(),
             account: account().unwrap_or_default(),
         };
+        ensure!(
+            binding == binding_name(profile)? && saved(&binding)?.as_ref() == Some(&key),
+            "AUTH_CHANGED"
+        );
         let result = handle(&ctx, tool, &msg["args"], id).await;
+        if profile == "happy" {
+            ensure!(
+                enabled()
+                    && binding == binding_name(profile)?
+                    && saved(&binding)?.as_ref() == Some(&key),
+                "AUTH_CHANGED"
+            );
+        }
         let reply = match result {
             Ok(v) => json!({"ok":true,"requestId":id,"data":v}),
             Err(e) => {

@@ -1,6 +1,6 @@
 pub(super) mod media;
 use super::*;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use tauri::Emitter;
 use tokio::sync::oneshot;
 mod ipc;
@@ -13,10 +13,20 @@ struct Ctx {
     owner: String,
     account: String,
 }
+fn binding_name(profile: &str) -> Result<String> {
+    if profile == "happy" {
+        Ok(format!("mcp-happy-{}", account()?))
+    } else {
+        Ok(format!("mcp-{profile}"))
+    }
+}
 fn profile(v: &V) -> Result<&str> {
     let p = field(v, "profile")?;
     ensure!(
-        matches!(p, "codex" | "claude" | "cursor" | "workbuddy" | "custom"),
+        matches!(
+            p,
+            "codex" | "claude" | "cursor" | "workbuddy" | "custom" | "happy"
+        ),
         "INVALID_CLIENT"
     );
     Ok(p)
@@ -126,6 +136,7 @@ fn effective(mut grants: Vec<V>, snapshot: &V) -> Vec<V> {
                 continue;
             };
             if !matches!(peer["mine"].as_i64(), Some(0 | 1))
+                || peer["vibe_only"] == 1
                 || d == snapshot["id"]
                 || grants.iter().any(|g| g["deviceId"] == d)
             {
@@ -142,13 +153,23 @@ fn effective(mut grants: Vec<V>, snapshot: &V) -> Vec<V> {
                 peers.iter().any(|peer| {
                     peer["id"] == g["deviceId"]
                         && peer["id"] != snapshot["id"]
+                        && peer["vibe_only"] != 1
                         && matches!(peer["mine"].as_i64(), Some(0 | 1))
                 })
             })
     });
     grants
 }
+#[test]
+fn vibe_only_never_gets_automation_permissions() {
+    let s = json!({"id":"a","devices":[{"id":"b","mine":0,"vibe_only":1}]});
+    assert!(effective(vec![], &s).is_empty());
+    assert!(effective(vec![json!({"deviceId":"b","caps":["exec"]})], &s).is_empty());
+}
 fn grants(x: &Ctx) -> Result<Vec<V>> {
+    if x.profile == "happy" {
+        return Ok(Vec::new());
+    }
     ensure!(x.account == account()?, "LOGIN_REQUIRED");
     Ok(effective(
         list(x, "grant")?,
@@ -212,6 +233,10 @@ pub(super) async fn ui(app: &AppHandle, op: &str, v: V) -> Result<V> {
         return Ok(V::Null);
     }
     let p = profile(&v)?;
+    ensure!(
+        p != "happy" || matches!(op, "ai.list" | "ai.enable" | "ai.bind"),
+        "PERMISSION_DENIED"
+    );
     let x = Ctx {
         profile: p.into(),
         owner: String::new(),
@@ -231,7 +256,7 @@ pub(super) async fn ui(app: &AppHandle, op: &str, v: V) -> Result<V> {
                 }
             }
             return Ok(
-                json!({"enabled":enabled(),"grants":grants(&x)?,"bound":saved(&format!("mcp-{p}"))?.is_some(),"log":log,"live":live,"rules":list(&x,"mapping")?,"tasks":ops::tasks(&x)}),
+                json!({"enabled":enabled(),"grants":grants(&x)?,"bound":saved(&binding_name(p)?)?.is_some(),"log":log,"live":live,"rules":list(&x,"mapping")?,"tasks":ops::tasks(&x)}),
             );
         }
         "ai.enable" => {
@@ -244,7 +269,7 @@ pub(super) async fn ui(app: &AppHandle, op: &str, v: V) -> Result<V> {
         }
         "ai.bind" => {
             let raw = nonce();
-            store(&format!("mcp-{p}"), &hash(&raw))?;
+            store(&binding_name(p)?, &hash(&raw))?;
             stop_where(|s| s.x.profile == p).await;
             let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) {
                 "snv-mcp.exe"
@@ -384,7 +409,7 @@ fn install_skill(profile: &str) -> Result<std::path::PathBuf> {
         "codex" => home.join(".agents/skills"),
         "claude" => home.join(".claude/skills"),
         "cursor" => home.join(".cursor/skills"),
-        _ => dirs::download_dir().unwrap_or(home).join("snv-skill-2.2.0"),
+        _ => dirs::download_dir().unwrap_or(home).join("snv-skill-2.3.0"),
     };
     let dest = base.join("skillto-n-vibe");
     let files = [

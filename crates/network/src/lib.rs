@@ -14,7 +14,10 @@ pub const REVERSE: u32 = 256;
 pub const TERMINAL: u32 = 512;
 pub const READ: u32 = 1024;
 pub const WRITE: u32 = 2048;
-pub const ALL: u32 = 4095;
+pub const VIBE_USE: u32 = 4096;
+pub const VIBE_HOST: u32 = 8192;
+pub const ALL: u32 = 4095 | VIBE_USE | VIBE_HOST;
+pub mod vibe;
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -59,6 +62,10 @@ impl Request {
             "credential scope denied"
         );
         let (src, dst) = match self.kind.as_str() {
+            "vibe" => {
+                ensure!(self.credential.starts_with("v2-") && !self.temporary && self.limit == 0);
+                (VIBE_USE, VIBE_HOST)
+            }
             "desktop" => (CONTROL, HOST),
             "terminal" => (TERMINAL, TERMINAL),
             "files" => (READ, READ),
@@ -178,7 +185,7 @@ pub fn credential_allows(slot: &str, kind: &str) -> bool {
         return id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
     }
     match slot {
-        "" => true,
+        "" => kind != "vibe",
         "desk" => kind == "desktop",
         "map" => mapping,
         "both" => mapping || kind == "desktop",

@@ -1,6 +1,9 @@
 mod access;
 pub(crate) mod automation;
 mod disclose;
+mod local_vibe;
+mod vibe_client;
+mod vibe_history;
 use crate::{AppState, config};
 use anyhow::{Context, Result, bail, ensure};
 use network::{link::Channel, transfer::Files, *};
@@ -39,6 +42,7 @@ struct Client {
     generation: u64,
     attempts: HashSet<String>,
     inbound: HashMap<String, String>,
+    vibe: HashMap<String, vibe_client::Link>,
     active: HashMap<String, tokio::task::AbortHandle>,
     media: HashMap<String, automation::media::Endpoint>,
     files: HashMap<String, Arc<Files>>,
@@ -50,6 +54,15 @@ fn field<'a>(v: &'a V, k: &str) -> Result<&'a str> {
     v[k].as_str()
         .filter(|s| !s.is_empty())
         .context("缺少必要字段")
+}
+fn local_vibe_session() -> Result<String> {
+    let c = CLIENT.lock().unwrap();
+    let auth = c.auth.as_ref().context("请先登录")?;
+    ensure!(
+        c.snapshot["enabled"] == true && auth.session["expires"].as_u64().unwrap_or(0) > now(),
+        "当前会话不可用"
+    );
+    Ok(field(&auth.session, "token")?.to_owned())
 }
 fn auth() -> Result<Auth> {
     CLIENT.lock().unwrap().auth.clone().context("请先登录")
@@ -166,6 +179,8 @@ fn close_all() {
     for (_, job) in c.active.drain() {
         job.abort();
     }
+    c.vibe.clear();
+    vibe_client::shutdown();
     c.files.clear();
     c.media.clear();
     c.inbound.clear();
@@ -357,6 +372,9 @@ async fn attach(t: Ticket, ch: Channel, generation: u64, host: Option<AppHandle>
     let out = ch.outgoing;
     let id = t.id.clone();
     let kind = t.request.kind.as_str();
+    if kind == "vibe" {
+        return vibe_client::attach(t, ch, generation);
+    }
     let mut ret = json!({"id":id});
     let mut listener = None;
     let mut socket = None;
@@ -490,7 +508,7 @@ async fn poll(app: AppHandle, mut a: Auth) {
         let res = a
             .call(
                 "status",
-                &json!({"platform":std::env::consts::OS,"pairVersion":2}),
+                &json!({"platform":std::env::consts::OS,"pairVersion":2,"vibeVersion":1}),
             )
             .await;
         if CLIENT
@@ -529,6 +547,7 @@ async fn poll(app: AppHandle, mut a: Auth) {
                 c.snapshot = status;
                 c.attempts.retain(|k| tickets.iter().any(|t| &t.id == k));
             }
+            vibe_client::maintain(&a);
             for t in tickets {
                 if !CLIENT.lock().unwrap().attempts.insert(t.id.clone()) {
                     continue;
@@ -638,6 +657,48 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
         return automation::ui(&app, op, data).await;
     }
     match op {
+        "vibeDecision" => {
+            local_vibe_session()?;
+            vibe_client::approve(&data)
+        }
+        "vibeRoute" => {
+            local_vibe_session()?;
+            vibe_client::route(&data)
+        }
+        "vibePolicy" => {
+            local_vibe_session()?;
+            auth()?.call(op, &json!({"mask":data["mask"]})).await
+        }
+        "vibeModels" => {
+            let session = local_vibe_session()?;
+            let tool = data["tool"].as_str().unwrap_or("codex");
+            ensure!(
+                tool != "claude" || data["confirmed"] == true,
+                "PERMISSION_DENIED"
+            );
+            let models = vibe_client::models(tool).await?;
+            ensure!(session == local_vibe_session()?, "AUTH_CHANGED");
+            if tool == "claude" {
+                let me = auth()?.session["id"].clone();
+                *vibe_client::CLAUDE_LIST.lock().unwrap() = Some((me, models.clone()));
+            }
+            Ok(json!(models))
+        }
+        "vibeCatalog" | "vibeProjects" | "vibeSessions" => {
+            vibe_client::request(&op[4..].to_ascii_lowercase(), &data).await
+        }
+        "localVibe" | "vibeHistory" => {
+            let session = local_vibe_session()?;
+            let report = if op == "localVibe" {
+                tokio::task::spawn_blocking(local_vibe::scan).await??
+            } else {
+                tokio::task::spawn_blocking(move || vibe_history::read(&data))
+                    .await?
+                    .map_err(|_| anyhow::anyhow!("无法读取本地历史索引"))?
+            };
+            ensure!(session == local_vibe_session()?, "登录状态已变更");
+            Ok(report)
+        }
         "status" => {
             let mut c = CLIENT.lock().unwrap();
             if !c.restored && c.auth.is_none() {
@@ -671,6 +732,10 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
                 }
             }
             s["slots"] = json!(slots);
+            if c.auth.is_some() {
+                s["vibeApprovals"] = json!(vibe_client::approvals());
+                s["vibeIsolation"] = json!(vibe_client::notice());
+            }
             if let Some(a) = &c.auth {
                 access::summary(a, &mut s)?;
             }
@@ -757,6 +822,7 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
         }
         "start" => {
             let mut r: Request = serde_json::from_value(data["request"].clone())?;
+            ensure!(r.kind != "vibe", "请使用独立 Vibe 配对");
             if data["autoCredential"] == true && !r.temporary {
                 let a = auth()?;
                 let svc = inline_service(field(&a.session, "id")?, &r)?;

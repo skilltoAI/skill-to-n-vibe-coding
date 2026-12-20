@@ -1,0 +1,101 @@
+.nv .vb-management {
+  padding: 10px 12px;
+  border: 1px solid #87988d42;
+  border-radius: 10px;
+  margin: 8px 0;
+}
+.nv .vb-management textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  border: 1px solid #87988d66;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  resize: vertical;
+}
+.nv .vb-api {
+  width: min(100%, 600px);
+  margin: 8px auto;
+  padding: 10px 16px;
+  text-align: left;
+  border: 1px solid #87988d42;
+  border-radius: 12px;
+}
+.nv .vb-api summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+.nv .vb-api input {
+  display: block;
+  width: 100%;
+  margin: 8px 0;
+}
+.nv .vb-stats {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 0;
+  background: var(--nv-soft, #e7f6ef);
+  color: var(--nv-green, #077746);
+  font-size: 12px;
+}
+.nv .vb-stats:disabled {
+  background: #899e9712;
+  color: inherit;
+  opacity: 0.72;
+}
+.nv .compact .device-tile {
+  flex-wrap: wrap;
+}
+.nv .compact .vb-stats {
+  margin: 0;
+}
+.nv .vb-tree {
+  padding: 4px 0 4px 15px;
+  border-inline-start: 1px solid #87988d42;
+  margin: 5px 0;
+  overflow-wrap: anywhere;
+  font-weight: 400;
+}
+.nv .vb-tree label,
+.nv .vb-editor label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 0;
+  font-size: 13px;
+}
+.nv .vb-editor .nvrow {
+  flex-wrap: wrap;
+}
+.nv .vb-tree input[type="search"] {
+  margin: 6px 0;
+  max-width: 100%;
+}
+.nv .vb-tree small,
+.nv .vb-stats small {
+  color: inherit;
+  opacity: 0.78;
+}
+.nv .vb-directory summary,
+.nv .vb-tree summary {
+  cursor: pointer;
+  padding: 7px 0;
+  overflow-wrap: anywhere;
+}
+.nv .vb-directory > details {
+  border-top: 1px solid #899e9733;
+  padding: 6px 0;
+}
+.nv .vb-editor {
+  max-height: 42vh;
+  overflow: auto;
+  padding: 4px 10px;
+}

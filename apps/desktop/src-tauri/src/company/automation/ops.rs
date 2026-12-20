@@ -597,6 +597,13 @@ async fn operate(x: &Ctx, l: &Live, t: &str, a: &V) -> Result<V> {
 }
 
 pub(super) async fn handle(x: &Ctx, t: &str, a: &V, id: &str) -> Result<V> {
+    if x.profile == "happy" {
+        ensure!(enabled(), "MCP_DISABLED");
+        ensure!(account()? == x.account, "LOGIN_REQUIRED");
+        let op = t.strip_prefix("snv_vibe_").context("PERMISSION_DENIED")?;
+        return crate::company::vibe_client::request(op, a).await;
+    }
+    ensure!(!t.starts_with("snv_vibe_"), "PERMISSION_DENIED");
     if t == "snv_status" {
         let v = snapshot();
         return Ok(

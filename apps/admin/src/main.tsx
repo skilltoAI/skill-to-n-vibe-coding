@@ -48,6 +48,8 @@ const rights = [
   "远程终端",
   "读文件",
   "写文件",
+  "使用 Vibe",
+  "提供 Vibe",
 ];
 const fields: Record<string, string> = {
   id: "编号",
@@ -402,7 +404,9 @@ function App() {
             title={String(edit.name) + " · 独立授权"}
             confirmLoading={pending}
             onCancel={() => set(undefined)}
-            onOk={() => mutate("policy", { ...edit, enabled: !!edit.enabled })}
+            onOk={() =>
+              mutate("policy", { ...edit, enabled: !!edit.enabled, vibeAdmin: true })
+            }
           >
             <Space direction="vertical" size={18} style={{ width: "100%" }}>
               <Space>

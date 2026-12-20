@@ -19,6 +19,8 @@ quinn.workspace=true
 rcgen.workspace=true
 rustls.workspace=true
 [dev-dependencies]
+snv-vibe={path="../../crates/vibe"}
+snv-ipc={path="../../crates/automation-protocol"}
 tempfile="3"
 airhand-link={path="../../crates/airhand-link",features=["client"]}
 airhand-proto={path="../../third_party/airhand/crates/airhand-proto"}

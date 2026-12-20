@@ -1,9 +1,11 @@
+import { blank, VibeEditor, type Scope } from "./Vibe";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Panel, type Device } from "./DeviceGallery";
 import { IconCopy, IconEye, IconPencil, IconPlus } from "./Icons";
 
 export type Grant = {
+  vibe?: Scope;
   id?: string;
   name?: string;
   enabled: boolean;
@@ -24,6 +26,7 @@ export function names(zh: boolean): Record<string, string> {
         terminal: "SSH · 内置终端",
         files: "文件下载",
         upload: "文件上传",
+        vibe: "Vibe",
         mapping: "端口映射",
       }
     : {
@@ -31,6 +34,7 @@ export function names(zh: boolean): Record<string, string> {
         terminal: "SSH · Built-in terminal",
         files: "Download",
         upload: "Upload",
+        vibe: "Vibe",
         mapping: "Port mapping",
       };
 }
@@ -199,12 +203,23 @@ export function Credentials({ zh, grants }: { zh: boolean; grants: Grant[] }) {
                 <label key={k}>
                   <input
                     type="checkbox"
+                    disabled={
+                      !!draft.id &&
+                      ((k === "vibe") !== draft.caps.includes("vibe") ||
+                        draft.caps.includes("vibe"))
+                    }
                     checked={draft.caps.includes(k)}
                     onChange={(e) =>
                       set({
                         ...draft,
+                        vibe:
+                          k === "vibe" && e.target.checked
+                            ? blank()
+                            : undefined,
                         caps: e.target.checked
-                          ? [...draft.caps, k]
+                          ? k === "vibe"
+                            ? ["vibe"]
+                            : [...draft.caps.filter((c) => c !== "vibe"), k]
                           : draft.caps.filter((c) => c !== k),
                       })
                     }
@@ -213,6 +228,13 @@ export function Credentials({ zh, grants }: { zh: boolean; grants: Grant[] }) {
                 </label>
               ))}
             </div>
+            {draft.caps.includes("vibe") && draft.vibe && (
+              <VibeEditor
+                value={draft.vibe}
+                zh={zh}
+                change={(vibe) => set({ ...draft, vibe })}
+              />
+            )}
             {draft.caps.includes("mapping") && (
               <>
                 <label>
@@ -334,7 +356,7 @@ export function Mapping({
     [source, from] = useState("8080"),
     [entry, to] = useState("8089"),
     [protocol, proto] = useState("tcp"),
-    [web, http] = useState(false),
+    [web, http] = useState(true),
     [route, path] = useState(initial),
     [remember, auto] = useState(false);
   const peer = peers.find((p) => p.id === target);
@@ -458,8 +480,8 @@ export function Mapping({
               onChange={(e) => http(e.target.checked)}
             />{" "}
             {zh
-              ? "网页兼容模式 · 修正 HTTP 和 WebSocket 的主机及端口，仅适用于明文 HTTP/1"
-              : "Web compatibility · Adjust HTTP and WebSocket host and port for plain HTTP/1 only"}
+              ? "网页兼容模式 · 修正 HTTP 和 WebSocket 的主机及端口，仅适用于明文 HTTP/1。HTTPS、SSH 和数据库请取消勾选"
+              : "Web compatibility · Adjust HTTP and WebSocket host and port for plain HTTP/1 only. Turn off for HTTPS, SSH and databases."}
           </label>
         )}
         <div className="nvrow">

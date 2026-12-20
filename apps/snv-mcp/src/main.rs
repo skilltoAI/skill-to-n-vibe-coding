@@ -12,6 +12,13 @@ struct Server {
 fn tools() -> Vec<Tool> {
     serde_json::from_str(include_str!("../tools.json")).expect("manifest")
 }
+fn manifest_for(profile: &str) -> Vec<Tool> {
+    if profile == "happy" {
+        serde_json::from_str(include_str!("../vibe-tools.json")).expect("Vibe manifest")
+    } else {
+        tools()
+    }
+}
 fn valid(schema: &V, v: &V) -> bool {
     let Some(map) = v.as_object() else {
         return false;
@@ -44,6 +51,17 @@ fn error(code: &str, id: &str) -> V {
     json!({"ok":false,"requestId":id,"error":{"code":code,"message":code,"retryable":false}})
 }
 async fn open_pipe() -> Result<Client> {
+    #[cfg(unix)]
+    if let Ok(id) = std::env::var("SNV_LAB_ID") {
+        ensure!(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        return Ok(tokio::net::UnixStream::connect(format!("/tmp/snv-crud-{id}/test.sock")).await?);
+    }
+    #[cfg(windows)]
+    if let Ok(id) = std::env::var("SNV_LAB_ID") {
+        ensure!(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        return Ok(tokio::net::windows::named_pipe::ClientOptions::new()
+            .open(format!(r"\\.\pipe\snv-lab-{id}"))?);
+    }
     if let Ok(c) = connect().await {
         return Ok(c);
     }
@@ -114,7 +132,7 @@ impl ServerHandler for Server {
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         Ok(ListToolsResult {
-            tools: tools(),
+            tools: manifest_for(&self.profile),
             ..Default::default()
         })
     }
@@ -129,7 +147,7 @@ impl ServerHandler for Server {
             .as_str()
             .map(String::from)
             .unwrap_or_else(nonce);
-        let mut result = if !tools()
+        let mut result = if !manifest_for(&self.profile)
             .iter()
             .any(|t| t.name == name && valid(&V::Object(t.input_schema.as_ref().clone()), &args))
         {
@@ -186,6 +204,18 @@ async fn main() -> Result<()> {
 }
 #[test]
 fn manifest() {
+    let happy = manifest_for("happy");
+    assert_eq!(happy.len(), 10);
+    let schema = V::Object(happy[9].input_schema.as_ref().clone());
+    let mut args = json!({"deviceId":"123456789","grantId":"g","revision":"g","operation":"capabilities","requestId":"r","toolId":"codex"});
+    assert!(valid(&schema, &args));
+    args["path"] = json!("/private");
+    assert!(!valid(&schema, &args));
+    assert!(happy.iter().all(|t| t.name.starts_with("snv_vibe_")));
+    assert!(!valid(
+        &V::Object(happy[3].input_schema.as_ref().clone()),
+        &json!({"deviceId":"123456789","grantId":"g","revision":"g","modelId":"m","toolId":"codex","projectId":"p","prompt":"no requestId"})
+    ));
     let t = tools();
     assert_eq!(t.len(), 36);
     assert_eq!(

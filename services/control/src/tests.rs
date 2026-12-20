@@ -5,7 +5,7 @@ use tokio::{
     net::{TcpListener, TcpStream, UdpSocket},
     time::{Duration, timeout},
 };
-fn setup() -> Shared {
+pub(super) fn setup() -> Shared {
     let mut d = Db::new(
         Connection::open_in_memory().unwrap(),
         hash("admin"),

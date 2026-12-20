@@ -110,6 +110,7 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
   );
 }
 export function DeviceGallery({
+  stats,
   devices,
   self,
   access,
@@ -118,6 +119,7 @@ export function DeviceGallery({
   onOpen,
   onShare,
 }: {
+  stats?: (id: string) => ReactNode;
   devices: Device[];
   self: string;
   access: Access;
@@ -541,6 +543,7 @@ export function DeviceGallery({
                   );
                 })}
               </div>
+              {stats?.(d.id)}
             </section>
           );
         })}

@@ -4,3 +4,4 @@
 apps/desktop/src-tauri/windows/vdd/** -text
 apps/desktop/src-tauri/linux/prerm text eol=lf
 apps/desktop/src-tauri/windows/vdd/** -diff
+crates/vibe/adapter/claude.mjs text eol=lf

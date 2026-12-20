@@ -1,0 +1,400 @@
+[
+  {
+    "name": "snv_vibe_catalog",
+    "description": "List authorized Vibe providers",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_projects",
+    "description": "List granted projects",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_sessions",
+    "description": "List sessions",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId",
+        "projectId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_create",
+    "description": "Submit once with a stable requestId",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId",
+        "projectId",
+        "modelId",
+        "prompt",
+        "requestId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_status",
+    "description": "Read task status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "taskId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_cancel",
+    "description": "Cancel a task",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "taskId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_events",
+    "description": "Read ordered events after a cursor",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "afterSeq": {
+          "type": "integer"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "taskId",
+        "afterSeq"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_history",
+    "description": "Read explicitly shared history",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId",
+        "projectId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_artifacts",
+    "description": "List artifacts or read a chunk",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "artifactId": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "taskId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_manage",
+    "description": "Manage scoped Codex resources. Query capabilities first. No paths, permanent deletion or automatic desktop moves.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string",
+          "enum": [
+            "codex"
+          ]
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "capabilities",
+            "project.folders",
+            "project.register",
+            "project.update",
+            "project.unshare",
+            "session.archived",
+            "session.rename",
+            "session.hide",
+            "session.archive",
+            "session.restore",
+            "session.delete",
+            "desktop.attachSession"
+          ]
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "expectedVersion": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "folderRef": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId",
+        "operation",
+        "requestId"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

@@ -66,10 +66,18 @@ impl Db {
             let tx = self.sql.unchecked_transaction()?;
             if revoke {
                 tx.execute(
+                    "DELETE FROM vibe_pairs WHERE host=? AND credential=?",
+                    (target, key),
+                )?;
+                tx.execute(
                     "DELETE FROM paired_access WHERE device=? AND credential=?",
                     (target, key),
                 )?;
             } else {
+                tx.execute(
+                    "DELETE FROM vibe_pairs WHERE host=? AND recipient=? AND src=?",
+                    (target, &u.sub, me),
+                )?;
                 tx.execute(
                     "DELETE FROM paired_access WHERE device=? AND recipient=?",
                     (target, &u.sub),
@@ -91,7 +99,11 @@ impl Db {
                         && if revoke {
                             l.a.request.credential == key
                         } else {
-                            self.policy(&l.a.src).is_ok_and(|a| a.0 == u.sub)
+                            if l.a.request.kind == "vibe" {
+                                l.a.src == *me
+                            } else {
+                                self.policy(&l.a.src).is_ok_and(|a| a.0 == u.sub)
+                            }
                         }
                 })
                 .map(|(k, _)| k.clone())
@@ -134,10 +146,16 @@ impl Db {
             let credential = field(&payload["grant"], "id")?;
             ensure!(credential.starts_with("v2-") && credential_allows(credential, "desktop"));
             let tx = self.sql.unchecked_transaction()?;
-            tx.execute(
+            if payload["grant"]["caps"] == json!(["vibe"]) {
+                ensure!(payload["grant"]["recipient"] == p.src);
+                ensure!(tx.query_row("SELECT count(*) FROM users u JOIN devices d USING(sub) WHERE (d.id=? AND d.sub=? AND (d.policy & u.policy & 4096)!=0) OR (d.id=? AND (d.policy & u.policy & 8192)!=0)",params![p.src,p.sub,me],|r|r.get::<_,i64>(0))?==2,"enable Vibe first");
+                tx.execute("INSERT INTO vibe_pairs(host,src,recipient,credential) VALUES(?,?,?,?) ON CONFLICT(host,src) DO UPDATE SET credential=excluded.credential,recipient=excluded.recipient",params![me,p.src,p.sub,credential])?;
+            } else {
+                tx.execute(
                 "INSERT OR IGNORE INTO paired_access(device,recipient,credential) VALUES(?,?,?)",
                 params![me, p.sub, credential],
             )?;
+            }
             audit(&tx, &p.src, "paired", me)?;
             tx.commit()?;
         }

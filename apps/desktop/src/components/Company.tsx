@@ -6,6 +6,14 @@ import {
   type Access,
 } from "./Sharing";
 import Automation from "./Automation";
+import {
+  type Review,
+  VibePolicy,
+  VibeStats,
+  VibeDirectory,
+  useCatalog,
+} from "./Vibe";
+import LocalVibe from "./LocalVibe";
 import { useEffect, useState } from "react";
 import {
   DeviceGallery,
@@ -16,6 +24,7 @@ import {
 } from "./DeviceGallery";
 import {
   IconMonitor,
+  IconCpu,
   IconHistory,
   IconLink,
   IconDownload,
@@ -49,6 +58,11 @@ type Session = Saved & {
   ended?: number;
 };
 type State = {
+  policy?: number;
+  vibeVersion?: number;
+  vibeApprovals?: Review[];
+  vibeIsolation?: { id: string; code: string };
+  vibePairs?: { device: string; credential: string }[];
   id: string;
   signed: boolean;
   enabled: boolean;
@@ -104,6 +118,7 @@ const navIcons = [
   IconShield,
   IconHistory,
   IconBolt,
+  IconCpu,
 ];
 const cnMenus = [
   "我的设备",
@@ -114,6 +129,7 @@ const cnMenus = [
   "共享本机",
   "最近连接",
   "AI 授权",
+  "本机Vibe",
 ];
 const cnKinds: Record<string, string> = {
   desktop: "远程桌面",
@@ -132,6 +148,7 @@ const fmt = (id: string) => id?.replace(/(\d{3})(?=\d)/g, "$1 ");
 const time = (n: number) =>
   new Date(n * 1000).toLocaleString("zh-CN", { hour12: false });
 export function Company() {
+  const [dismissed, dismissIsolation] = useState("");
   const zh = useLang() === "zh";
   const kinds: Record<string, string> = zh
     ? cnKinds
@@ -161,6 +178,7 @@ export function Company() {
         "Share this computer",
         "Recent",
         "AI access",
+        "Local vibe",
       ];
   const [panel, setPanel] = useState(false);
   const [quick, setQuick] = useState(false);
@@ -255,7 +273,13 @@ export function Company() {
   const peers = s?.devices?.filter((d) => d.id !== s.id) ?? [];
   const peer = peers.find((d) => d.id === target);
   const relay = route === "relay";
-  const active = s?.sessions?.filter((x) => !x.ended) ?? [];
+  const catalog = useCatalog(
+    s?.id ?? "",
+    page === 0 && !!s?.signed && !!((s?.policy ?? 0) & 4096),
+    JSON.stringify(s?.vibePairs ?? []),
+  );
+  const active =
+    s?.sessions?.filter((x) => !x.ended && x.kind !== "vibe") ?? [];
   const month = new Date(Date.now() + 8 * 36e5).toISOString().slice(0, 7);
   const volume = s?.traffic?.filter((t) => t.month === month) ?? [];
   const used = volume.reduce((v, t) => v + t.bytes, 0),
@@ -294,8 +318,12 @@ export function Company() {
     const selected = selection ?? { target, kind, route };
     const once = !selection && temp;
     if (!selection && !once && pwd) {
-      await call("access.pair", { target, password: pwd });
+      const grant = await call<Grant>("access.pair", { target, password: pwd });
       password("");
+      if (grant.caps?.includes("vibe")) {
+        closePanel();
+        return;
+      }
     }
     const res = await call<{
       id: string;
@@ -455,7 +483,7 @@ export function Company() {
       )}
       {sessions.map((x) => (
         <div className="nvrow line" key={x.id}>
-          <b>{kinds[x.kind]}</b>
+          <b>{x.kind === "vibe" ? "Vibe" : kinds[x.kind]}</b>
           <small>
             {fmt(x.src === s?.id ? x.dst : x.src)}{" "}
             {x.entry ? "/ " + describe(x) : ""}
@@ -514,7 +542,7 @@ export function Company() {
   return (
     <div className="nv">
       <aside>
-        {[0, 6, 1, 3, 7, 4, 5].map((i) => {
+        {[0, 6, 1, 3, 8, 7, 4, 5].map((i) => {
           const m = menus[i];
           const Icon = navIcons[i];
           return (
@@ -578,7 +606,99 @@ export function Company() {
         </div>
       </aside>
       <article>
-        {(!s?.enabled || page !== 0) && (
+        {s?.signed &&
+          s.enabled &&
+          s.vibeIsolation &&
+          dismissed !== s.vibeIsolation.id && (
+            <section role="alert" className="vb-review">
+              <h3>
+                {zh
+                  ? "Claude 会话未通过隔离检查"
+                  : "Claude session isolation check failed"}
+              </h3>
+              <p>
+                {s.vibeIsolation.code === "CLAUDE_PLUGINS_ACTIVE"
+                  ? zh
+                    ? "SDK 报告了已加载的插件，已拒绝回传。"
+                    : "The SDK reported active plugins. Output was blocked."
+                  : zh
+                    ? "无法确认工具、MCP 或会话隔离，已拒绝回传。"
+                    : "Tool, MCP or session isolation could not be verified. Output was blocked."}
+              </p>
+              <p>
+                {zh
+                  ? "请求可能已执行，请勿自动重试。"
+                  : "The request may have run. Do not retry automatically."}{" "}
+                <code>{s.vibeIsolation.code}</code>
+              </p>
+              <button
+                type="button"
+                onClick={() => dismissIsolation(s.vibeIsolation!.id)}
+              >
+                {zh ? "知道了" : "Dismiss"}
+              </button>
+            </section>
+          )}
+        {s?.signed &&
+          s?.enabled &&
+          s.vibeApprovals?.map((v) => (
+            <section key={v.token} className="vb-review">
+              <h3>{zh ? "Vibe 任务待批准" : "Vibe task awaiting approval"}</h3>
+              <p>
+                {fmt(v.recipient)} · {v.kind} · {v.model} ·{" "}
+                {v.resuming
+                  ? zh
+                    ? "续聊"
+                    : "Continue"
+                  : zh
+                    ? "新任务"
+                    : "New task"}
+              </p>
+              <small>{v.cwd}</small>
+              {v.kind === "codex-image" && (
+                <strong>
+                  {zh
+                    ? "仅批准本次 Codex 内建生图。使用临时会话，可能消耗套餐额度。"
+                    : "One built-in Codex image in a temporary session. This may use plan quota."}
+                </strong>
+              )}
+              <pre
+                style={{
+                  whiteSpace: "pre-wrap",
+                  overflowWrap: "anywhere",
+                  maxHeight: 180,
+                  overflow: "auto",
+                }}
+              >
+                {v.prompt}
+              </pre>
+              <div className="nvrow">
+                {[false, true].map((allow) => (
+                  <button
+                    key={String(allow)}
+                    disabled={busy}
+                    onClick={() =>
+                      void act(async () => {
+                        await call("vibeDecision", { token: v.token, allow });
+                      })
+                    }
+                  >
+                    {allow
+                      ? zh
+                        ? "仅批准本轮"
+                        : "Allow this turn"
+                      : zh
+                        ? "拒绝"
+                        : "Deny"}
+                  </button>
+                ))}
+                <small>
+                  {zh ? "90 秒内未确认将拒绝" : "Denied after 90 seconds"}
+                </small>
+              </div>
+            </section>
+          ))}
+        {(!s?.enabled || (page !== 0 && page !== 8)) && (
           <header>
             <h2>{menus[page]}</h2>
             <span>
@@ -628,6 +748,13 @@ export function Company() {
           <Automation zh={zh} devices={peers} />
         ) : page === 5 ? (
           <>
+            {s?.signed && (
+              <VibePolicy
+                zh={zh}
+                policy={s.policy ?? 0}
+                supported={s.vibeVersion === 1}
+              />
+            )}
             {s?.signed && <Credentials zh={zh} grants={s.credentials ?? []} />}
             <section>
               <h3>{zh ? "一次性临时口令" : "One-time password"}</h3>
@@ -686,6 +813,8 @@ export function Company() {
               : "Check server version and account status"}{" "}
             · {fmt(s?.id ?? "")}
           </section>
+        ) : page === 8 ? (
+          <LocalVibe zh={zh} />
         ) : page === 6 ? (
           <section>
             {recent().length === 0 ? (
@@ -716,6 +845,9 @@ export function Company() {
           <>
             <DeviceGallery
               key={s.id}
+              stats={(id) => (
+                <VibeStats zh={zh} d={catalog.find((d) => d.deviceId === id)} />
+              )}
               devices={s.devices ?? []}
               self={s.id}
               access={s.access ?? {}}
@@ -738,6 +870,7 @@ export function Company() {
               onOpen={openDevice}
               onShare={(op, data) => call(op, data)}
             />
+            <VibeDirectory zh={zh} data={catalog} />
             {panel && (
               <Panel
                 busy={busy}

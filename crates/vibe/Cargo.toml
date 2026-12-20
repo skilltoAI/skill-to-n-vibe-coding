@@ -1,0 +1,15 @@
+[package]
+name="snv-vibe"
+version="0.1.0"
+edition="2024"
+license="MIT"
+
+[dependencies]
+network={path="../network"}
+base64="0.22"
+png="0.18"
+tempfile="3"
+anyhow.workspace=true
+tokio.workspace=true
+serde_json.workspace=true
+rusqlite={version="0.40",features=["bundled"]}

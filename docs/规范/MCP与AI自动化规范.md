@@ -1,6 +1,36 @@
 # MCP 与 AI 自动化规范
 
-[返回技术规范](../../技术规范.md) · 唤醒词 MCP、Skill、snv_、AI 助手、控制权、端口映射。
+## 2026-12-20 · 2.3.0 适配器
+
+Windows 与 Mac 使用同一 Claude 适配器脚本及审批逻辑。Windows 仅使用 C 盘 Program Files 下 nodejs 的 node.exe 和用户目录 .local/bin/claude.exe。Mac 沿用原路径。安装方须在客户端配置旁的 vibe-claude 目录显式配置 SDK 和与本版完全一致的 claude.mjs。旧脚本不匹配时拒绝加载。未配置不代表已就绪。仅验证离线替身，未调用真实 Claude。
+
+## 2026-12-20 · 远端 Codex 项目与会话管理
+
+Happy 保留 V1 九项工具，新增 [snv_vibe_manage](../vibe-crud.md)。按实时 capabilities 和资源授权执行。仅限 Codex，禁止转发任意 RPC、接收端提交目录及未经授权的历史。原生能力依据提供端实际二进制的协议及受限只读索引，不能核实影响范围时不放行。
+
+[返回技术规范](../../技术规范.md) · 唤醒词 MCP、Skill、snv_、AI 助手、控制权、端口映射、本地vibe、Antigravity、本地模型。
+
+## 2026-12-19 · 本机Vibe 与独立授权
+
+仅 snv-mcp --stdio --profile happy 提供 [9 项 Vibe 操作](../vibe-contract.md)。不沿用 13 项自动化权限，其他配置也不能调用 Vibe。仅显式授权资源可经此接口查询，原始 localVibe 和 vibeHistory 响应仍仅限本机。Codex 通过 App Server 读取账号与模型，执行仅限只读文本任务，工具审批请求拒绝。
+
+Claude 本机扫描只做本地文件与包发现，禁止自动启动 CLI 或 SDK。模型查询需在本机单次确认，任务逐次批准，允许续聊时才持久化并可指定原生会话，不支持全文历史。Antigravity 的独立探测使用 ACP initialize 和 agy models，仅供列举，拒绝任务。仅 Codex 的独立模型 codex:image_generation 可在提供方明确支持后进入内建生图链路。纯文本会话保持关闭生图。内联 PNG 通过 artifacts 取回，视频、本地模型、独立平台和旧实验端点禁用。多工具时以 tools[].actions 为准，设备动作并集仅用于概览。
+
+Claude 适配器请求禁用插件、工具、MCP、自定义设置与业务重试，并检查 init 的三份清单。只有三个数组全部显式为空才允许回传。插件非空返回 CLAUDE_PLUGINS_ACTIVE。清单缺失、会话不匹配或初始化前出现正文均拒绝。失败事件 retryable=false，提供端显示错误，禁止自动重试或向接收端透出插件信息。该保护发生在 SDK 初始化通知阶段，不能据此推断模型未执行。
+
+## 本地vibe
+
+### 原生接口与历史发现
+
+原生历史入口检查已知路径的 app-server --help、acp --help。模型清单另行走上述接口。macOS 同时支持 ChatGPT.app 内嵌的 CodexCLI.app。参数帮助匹配只确认子命令可用，不承诺握手、授权或推理成功。桌面端存在不能替代 CLI。Claude Agent SDK 只检查常见全局 npm 和 Python 包目录，找到标记为已发现包、未验证，未找到仍为未知。不得为检查接口发起推理、恢复会话、修改记录或注册远端适配器。
+
+历史独立于程序安装和接口状态。Codex 查 state_5.sqlite 中未归档、agent_role 为空的 threads，优先 name 和 updated_at_ms。Antigravity 查 conversation_summaries.db，按 workspace_uris 分组，空值归入未关联项目。Claude Code 在 projects 一级目录的原生 JSONL 中取 cwd，文件修改时间作为排序依据。缺少目录索引时每个文件仅读头部最多 64 KiB，当前页会话额外读取尾部最多 32 KiB 查找原生标题。目录信息不完整时提示跳过，不从转义文件夹名推测路径。无标题时使用未命名和标识前缀，不以消息正文补全。
+
+参考 Happy Desktop 的 [providerClis 协议](https://github.com/slopus/happy-desktop/blob/ff22e615bbf86dddd30c400978c8b3c5b1a71133/packages/happy-desktop-client/src/protocol/providerClis.ts) 和 Happy Agent 的 [程序发现](https://github.com/slopus/happy-agent/blob/04e254367de6e2bba3610ff6be19aeec66e08300/packages/happy-agent-modules/sources/providerClis/impl/discoverProviderCli.ts)、[登录检查](https://github.com/slopus/happy-agent/blob/04e254367de6e2bba3610ff6be19aeec66e08300/packages/happy-agent-modules/sources/providerClis/impl/checkProviderCliSignIn.ts)。本项目在 Tauri 内实现，只提供扫描，无需启动 Happy Agent。
+
+按独立安装、应用内置、包管理器、PATH 查找 Codex、Claude Code、Antigravity、Grok，额外识别 Cursor。桌面应用与 CLI 独立记录。仅对 Codex、Antigravity 和 Grok 已知位置的可执行程序直接查询版本与登录状态，不执行任意 PATH 命中项或 Windows 脚本。固定参数，不调用 shell，每次最多 10 秒，标准输出与错误各限 64 KiB。供应商 CLI 可能自行联网，扫描结果不提交控制端。扫描不安装程序或 Skill、不发起登录、不开放 MCP 工具、不改变设备授权。
+
+检查 Ollama 清单和 LM Studio 的 GGUF 文件，每个目录树至多检查 2048 项，进入最多三层子目录。文件不代表服务正在运行或能够推理。非标准目录、受限文件或仅保存在系统钥匙串内的套餐可能无法识别。
 
 2.1 使用 snv-mcp --stdio --profile codex。客户端 AI 授权页生成配置，密钥仅交给本地受信任客户端。重置后更新宿主配置。--fake 仅用于协议测试。工具定义见 apps/snv-mcp/tools.json。
 

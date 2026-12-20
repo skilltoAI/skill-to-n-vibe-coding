@@ -12,6 +12,11 @@
 *.p12
 *.pfx
 /release/
+/output/vibe-*-windows-x64/
+/output/vibe-crud-*.zip
+/output/vibe-crud-*.sha256
+/output/skillto-n-vibe-*-crud-test-macos-arm64.dmg
+/output/skillto-n-vibe-*-crud-test-macos-arm64.dmg.sha256
 /apps/desktop/src-tauri/gen/
 /apps/desktop/src-tauri/windows/usbip/*.exe
 /apps/desktop/src-tauri/windows/usbip/*.nsh
