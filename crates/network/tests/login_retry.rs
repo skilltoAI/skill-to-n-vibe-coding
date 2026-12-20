@@ -11,6 +11,7 @@ async fn retries_challenge_but_does_not_replay_a_write() {
             ("challenge", "503 Busy"),
             ("challenge", "200 OK"),
             ("start", "503 Busy"),
+            ("login", "403 Forbidden"),
         ] {
             let (mut stream, _) = server.accept().await.unwrap();
             let mut data = [0; 4096];
@@ -29,5 +30,9 @@ async fn retries_challenge_but_does_not_replay_a_write() {
     post(&base, "challenge", "", &json!({})).await.unwrap();
     let error = post(&base, "start", "", &json!({})).await.unwrap_err();
     assert!(error.to_string().contains("503"));
+    let error = post(&base, "login", "isolated-fixture", &json!({}))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("控制服务拒绝设备登录 (403 Forbidden)"));
     mock.await.unwrap();
 }

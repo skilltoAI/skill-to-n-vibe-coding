@@ -732,13 +732,14 @@ export function Company() {
                   void act(async () => {
                     await call("login", { base });
                     localStorage.setItem("snv.base", base);
+                    set(await call<State>("status"));
                   })
                 }
               >
                 {busy
                   ? zh
-                    ? "等待浏览器授权…"
-                    : "Waiting for browser…"
+                    ? "等待浏览器授权并完成设备登录…"
+                    : "Waiting for browser authorization and device sign-in…"
                   : zh
                     ? "通过 skillto.ai 登录"
                     : "Sign in with skillto.ai"}

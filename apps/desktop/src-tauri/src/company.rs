@@ -731,7 +731,11 @@ pub async fn company(
     if window.label() != crate::CONSOLE {
         return Err("仅限主窗口".into());
     }
-    dispatch(app, &op, data).await.map_err(|e| e.to_string())
+    let result = dispatch(app, &op, data).await;
+    if op == "login" {
+        let _ = window.set_focus();
+    }
+    result.map_err(|e| e.to_string())
 }
 async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
     if let Some(action) = op.strip_prefix("access.") {
@@ -844,9 +848,15 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
                 &crate::sysinfo::host_identity().0,
                 bytes,
                 |url| Ok(open::that(url)?),
+                |session| {
+                    store("login", &json!({
+                        "base": base, "token": session["token"], "id": session["id"],
+                        "expires": session["expires"]
+                    }).to_string())
+                    .context("设备已通过验证，但无法保存登录会话。请检查系统钥匙串或凭据管理器后重试。")
+                },
             )
             .await?;
-            store("login",&json!({"base":base,"token":session["token"],"id":session["id"],"expires":session["expires"]}).to_string())?;
             let a = Auth { base, session };
             CLIENT.lock().unwrap().auth = Some(a.clone());
             tokio::spawn(poll(app, a));

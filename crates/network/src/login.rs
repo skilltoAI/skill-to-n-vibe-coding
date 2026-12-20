@@ -6,8 +6,8 @@ use serde_json::{Value as V, json};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream},
 };
 pub const CLIENT: &str = "skillto-n-vibe";
 const CALLBACK: &str = "http://127.0.0.1:38179/oidc/callback";
@@ -100,6 +100,20 @@ pub async fn post(base: &str, op: &str, token: &str, data: &V) -> Result<V> {
         .bearer_auth(token)
         .json(data);
     let r = send(request, "连接企业控制服务", op == "challenge").await?;
+    if op == "login" && r.status() == reqwest::StatusCode::FORBIDDEN {
+        let body = if r.content_length().is_some_and(|len| len <= 1024) {
+            r.json::<V>().await.unwrap_or_default()
+        } else {
+            V::Null
+        };
+        let detail = match body["error"].as_str() {
+            Some("device_challenge_expired") => "本次设备登录已过期，请从客户端重新发起登录。",
+            Some("device_bound_to_other_account") => "本机已绑定其他账号，请使用原绑定账号登录。",
+            Some("device_login_disabled") => "账号或设备的登录权限已停用，请联系管理员。",
+            _ => "请从客户端重新发起登录。若仍失败，请联系管理员查验设备登录记录。",
+        };
+        anyhow::bail!("浏览器授权已返回，控制服务拒绝设备登录 (403 Forbidden)。{detail}");
+    }
     if r.status().as_u16() == 401 {
         r.error_for_status_ref()?;
     }
@@ -116,6 +130,7 @@ pub async fn signin(
     name: &str,
     key: [u8; 32],
     open: impl FnOnce(&str) -> Result<()>,
+    save_session: impl FnOnce(&V) -> Result<()>,
 ) -> Result<V> {
     use ed25519_dalek::{Signer, SigningKey};
     ensure!(issuer.starts_with("https://") || issuer.starts_with("http://127.0.0.1:"));
@@ -145,45 +160,107 @@ pub async fn signin(
         ("code_challenge_method", "S256"),
     ]);
     open(url.as_str())?;
-    let code=tokio::time::timeout(Duration::from_secs(150),async{
- loop{
- let(mut stream,_)=listener.accept().await?;
- let mut buf=[0;8192];let Ok(Ok(n))=tokio::time::timeout(Duration::from_secs(3),stream.read(&mut buf)).await else{continue};
- let raw=String::from_utf8_lossy(&buf[..n]);let Some(path)=raw.split_whitespace().nth(1)else{continue};
- if !path.starts_with("/oidc/callback?"){continue}
- let u=url::Url::parse(&format!("http://127.0.0.1:38179{path}"))?;
- let q:std::collections::HashMap<_,_>=u.query_pairs().into_owned().collect();
- if q.get("state")!=Some(&state){continue}
- let code=q.get("code").context("登录取消")?.clone();
- stream.write_all(b"HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nReturn to skillto-n-vibe.").await?;
- return Ok::<_,anyhow::Error>(code)
- }
- }).await??;
-    let exchange = http.post(strval(&meta, "token_endpoint")?).form(&[
-        ("grant_type", "authorization_code"),
-        ("code", &code),
-        ("client_id", CLIENT),
-        ("redirect_uri", CALLBACK),
-        ("code_verifier", &verifier),
-    ]);
-    let tok: V = send(exchange, "验证官网登录授权", false)
+    let (mut browser, code) =
+        tokio::time::timeout(Duration::from_secs(150), receive_callback(&listener, &state))
+            .await
+            .context("等待浏览器授权超时，请从客户端重新发起登录。")??;
+    drop(listener);
+
+    let result = async {
+        let code = code.context("浏览器取消或拒绝了登录授权。")?;
+        let exchange = http.post(strval(&meta, "token_endpoint")?).form(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("client_id", CLIENT),
+            ("redirect_uri", CALLBACK),
+            ("code_verifier", &verifier),
+        ]);
+        let response = send(exchange, "验证官网登录授权", false).await?;
+        ensure!(
+            response.status().is_success(),
+            "官网未能兑换本次登录授权 ({})，请从客户端重新发起登录。",
+            response.status()
+        );
+        let tok: V = response.json().await.context("官网返回的登录响应无效。")?;
+        let jwks: V = send(
+            http.get(strval(&meta, "jwks_uri")?),
+            "读取官网签名公钥",
+            true,
+        )
         .await?
         .error_for_status()?
         .json()
         .await?;
-    let jwks: V = send(
-        http.get(strval(&meta, "jwks_uri")?),
-        "读取官网签名公钥",
-        true,
-    )
-    .await?
-    .error_for_status()?
-    .json()
-    .await?;
-    let id = strval(&tok, "id_token")?;
-    verify_token(id, issuer, &jwks, Some(n))?;
-    let sk = SigningKey::from_bytes(&key);
-    post(base,"login",strval(&tok,"access_token")?,&json!({"id_token":id,"name":name,"challenge":n,"signature":hex::encode(sk.sign(n.as_bytes()).to_bytes()),"key":hex::encode(sk.verifying_key().as_bytes())})).await
+        let id = strval(&tok, "id_token")?;
+        verify_token(id, issuer, &jwks, Some(n)).context("无法验证官网返回的登录授权。")?;
+        let sk = SigningKey::from_bytes(&key);
+        let session = post(
+            base,
+            "login",
+            strval(&tok, "access_token")?,
+            &json!({
+                "id_token": id, "name": name, "challenge": n,
+                "signature": hex::encode(sk.sign(n.as_bytes()).to_bytes()),
+                "key": hex::encode(sk.verifying_key().as_bytes())
+            }),
+        )
+        .await?;
+        save_session(&session)?;
+        Ok(session)
+    }
+    .await;
+
+    // A browser closed during verification must not undo the desktop result.
+    let (status, body) = if result.is_ok() {
+        ("200 OK", "登录完成，请返回 skillto-n-vibe。\nSign-in complete. Return to skillto-n-vibe.")
+    } else {
+        ("400 Bad Request", "客户端未能完成登录，请返回 skillto-n-vibe 查看原因。\nSign-in failed. Return to skillto-n-vibe for details.")
+    };
+    let response = format!(
+        "HTTP/1.1 {status}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(1), browser.write_all(response.as_bytes())).await;
+    result
+}
+
+async fn receive_callback(listener: &TcpListener, state: &str) -> Result<(TcpStream, Option<String>)> {
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        let mut line = Vec::new();
+        let mut request = BufReader::new(&mut stream).take(8192);
+        let complete = tokio::time::timeout(Duration::from_secs(3), async {
+            request.read_until(b'\n', &mut line).await?;
+            let mut header = Vec::new();
+            loop {
+                if request.read_until(b'\n', &mut header).await? == 0 {
+                    return Ok::<_, std::io::Error>(false);
+                }
+                if header == b"\r\n" {
+                    return Ok(true);
+                }
+                header.clear();
+            }
+        })
+        .await;
+        if !matches!(complete, Ok(Ok(true))) {
+            continue;
+        }
+        let raw = String::from_utf8_lossy(&line);
+        let mut parts = raw.split_whitespace();
+        if parts.next() != Some("GET") {
+            continue;
+        }
+        let Some(path) = parts.next().filter(|path| path.starts_with("/oidc/callback?")) else {
+            continue;
+        };
+        let url = url::Url::parse(&format!("http://127.0.0.1:38179{path}"))?;
+        let fields: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        if fields.get("state").map(String::as_str) == Some(state) {
+            let code = fields.get("code").filter(|code| !code.is_empty()).cloned();
+            return Ok((stream, code));
+        }
+    }
 }
 
 pub fn expired(err: &anyhow::Error) -> bool {

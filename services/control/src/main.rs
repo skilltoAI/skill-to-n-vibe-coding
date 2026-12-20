@@ -23,6 +23,26 @@ use std::{
 use tokio::sync::watch;
 
 type Shared = Arc<Mutex<Db>>;
+
+#[derive(Debug)]
+enum RegistrationDenial {
+    ChallengeExpired,
+    BoundToOtherAccount,
+    LoginDisabled,
+}
+
+impl std::fmt::Display for RegistrationDenial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ChallengeExpired => "device_challenge_expired",
+            Self::BoundToOtherAccount => "device_bound_to_other_account",
+            Self::LoginDisabled => "device_login_disabled",
+        })
+    }
+}
+
+impl std::error::Error for RegistrationDenial {}
+
 #[derive(Clone)]
 struct Login {
     sub: String,
@@ -249,10 +269,9 @@ impl Db {
     fn register(&mut self, sub: &str, name: &str, v: &V) -> Result<V> {
         let key = field(v, "key")?;
         let challenge = field(v, "challenge")?;
-        ensure!(
-            self.challenges.remove(challenge).unwrap_or(0) > now(),
-            "challenge expired"
-        );
+        if self.challenges.remove(challenge).unwrap_or(0) <= now() {
+            return Err(RegistrationDenial::ChallengeExpired.into());
+        }
         verify(key, challenge, field(v, "signature")?)?;
         let dev = field(v, "name")?;
         let tx = self.sql.transaction()?;
@@ -266,7 +285,9 @@ impl Db {
             .optional()?
         {
             Some((id, owner)) => {
-                ensure!(owner == sub, "device bound to another account");
+                if owner != sub {
+                    return Err(RegistrationDenial::BoundToOtherAccount.into());
+                }
                 id
             }
             None => {
@@ -282,7 +303,9 @@ impl Db {
             "SELECT EXISTS(SELECT 1 FROM login_denials WHERE (scope='user' AND subject=?) OR (scope='device' AND subject=?))",
             (sub,&id), |r| r.get(0)
         )?;
-        ensure!(!blocked, "login disabled");
+        if blocked {
+            return Err(RegistrationDenial::LoginDisabled.into());
+        }
         audit(&tx, sub, "login", &id)?;
         tx.commit()?;
         let token = nonce();
@@ -746,6 +769,13 @@ async fn handler(
         Ok(Ok(data)) => Ok(Json(data)),
         Ok(Err(e)) if e.to_string() == "expired" => {
             Err((StatusCode::UNAUTHORIZED, Json(json!({"error":"expired"}))))
+        }
+        Ok(Err(e)) => {
+            let code = e.downcast_ref::<RegistrationDenial>().map(ToString::to_string);
+            Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":code.as_deref().unwrap_or("denied_or_invalid_request")})),
+            ))
         }
         _ => Err((
             StatusCode::FORBIDDEN,

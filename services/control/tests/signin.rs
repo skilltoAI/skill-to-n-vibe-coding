@@ -18,18 +18,40 @@ impl Drop for Guard {
         let _ = self.0.wait();
     }
 }
-async fn login(base: &str, issuer: &str, key: u8) -> Result<Value> {
-    tokio::time::timeout(
+async fn login_with_save(
+    base: &str,
+    issuer: &str,
+    key: u8,
+    save_session: impl FnOnce(&Value) -> Result<()>,
+) -> Result<Value> {
+    let mut browser = None;
+    let result = tokio::time::timeout(
         Duration::from_secs(10),
         signin(base, issuer, "test laptop", [key; 32], |url| {
             let url = url.to_owned();
-            tokio::spawn(async move {
-                reqwest::get(url).await.unwrap().error_for_status().unwrap();
-            });
+            browser = Some(tokio::spawn(async move {
+                let response = reqwest::get(url).await?;
+                let status = response.status();
+                let body = response.text().await?;
+                Ok::<_, reqwest::Error>((status, body))
+            }));
             Ok(())
-        }),
+        }, save_session),
     )
-    .await?
+    .await?;
+    let (status, body) = browser.expect("browser should open").await??;
+    assert_eq!(status.is_success(), result.is_ok());
+    if result.is_ok() {
+        assert!(body.contains("Sign-in complete."));
+    } else {
+        assert!(body.contains("Sign-in failed."));
+        assert!(!body.contains("Sign-in complete."));
+    }
+    result
+}
+
+async fn login(base: &str, issuer: &str, key: u8) -> Result<Value> {
+    login_with_save(base, issuer, key, |_| Ok(())).await
 }
 
 #[tokio::test]
@@ -65,6 +87,12 @@ async fn desktop_sso_and_automatic_registration() -> Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    let save_error = login_with_save(&base, issuer, 1, |_| {
+        anyhow::bail!("test credential storage unavailable")
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(save_error.to_string(), "test credential storage unavailable");
     let device = login(&base, issuer, 1).await?;
     let token = device["token"].as_str().unwrap();
     assert_eq!(
@@ -113,7 +141,7 @@ async fn desktop_sso_and_automatic_registration() -> Result<()> {
             .await
             .unwrap_err()
             .to_string()
-            .contains("403")
+            .contains("登录权限已停用")
     );
     assert_eq!(login(&base, issuer, 2).await?["id"], second["id"]);
     post(
