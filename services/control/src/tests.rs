@@ -130,7 +130,9 @@ async fn real_quic() {
                 .unwrap();
                 assert_eq!(x.info, b"ok");
                 let (local, remote) = if reverse { (y, x) } else { (x, y) };
-                let payload = vec![42u8; if udp { 16000 } else { 2_000_000 }];
+                // macOS defaults to a 9,216-byte UDP payload limit, even on loopback.
+                let udp_payload_size = if cfg!(target_os = "macos") { 8192 } else { 16000 };
+                let payload = vec![42u8; if udp { udp_payload_size } else { 2_000_000 }];
                 let run = async {
                     if udp {
                         let s = UdpSocket::bind("127.0.0.1:0").await.unwrap();
