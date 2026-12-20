@@ -92,7 +92,7 @@ async fn authenticate(base: &str, issuer: &str, cookie: &str, key: u8) -> Result
             let _ = result_tx.send(result);
         });
         Ok(())
-    });
+    }, |_| Ok(()));
     timeout(Duration::from_secs(40), async {
         let (device, ()) = tokio::try_join!(session, async { result_rx.await? })?;
         Ok::<_, anyhow::Error>(device)
