@@ -203,23 +203,12 @@ export function Credentials({ zh, grants }: { zh: boolean; grants: Grant[] }) {
                 <label key={k}>
                   <input
                     type="checkbox"
-                    disabled={
-                      !!draft.id &&
-                      ((k === "vibe") !== draft.caps.includes("vibe") ||
-                        draft.caps.includes("vibe"))
-                    }
                     checked={draft.caps.includes(k)}
                     onChange={(e) =>
                       set({
                         ...draft,
-                        vibe:
-                          k === "vibe" && e.target.checked
-                            ? blank()
-                            : undefined,
-                        caps: e.target.checked
-                          ? k === "vibe"
-                            ? ["vibe"]
-                            : [...draft.caps.filter((c) => c !== "vibe"), k]
+                        vibe: k === "vibe" ? (e.target.checked ? blank() : undefined) : draft.vibe,
+                        caps: e.target.checked ? [...draft.caps, k]
                           : draft.caps.filter((c) => c !== k),
                       })
                     }

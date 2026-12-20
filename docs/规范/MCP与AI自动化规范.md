@@ -1,5 +1,12 @@
 # MCP 与 AI 自动化规范
 
+## 2.4.0 现行规则（2026-12-20）
+
+Happy 以 deviceId、grantId、revision 校验每次请求。重新配对后重新读取目录。项目内所有会话动态查询，Codex 支持改名、隐藏、归档、恢复及解除共享。Claude 模型枚举与推理仍需显式审核，工具全选不触发查询。MCP 自动化许可独立。
+
+与下文旧版本冲突处以本节为准。[迁移与验证](../verification/vibe/access-240.md)
+
+
 ## 2026-12-20 · 2.3.0 适配器
 
 Windows 与 Mac 使用同一 Claude 适配器脚本及审批逻辑。Windows 仅使用 C 盘 Program Files 下 nodejs 的 node.exe 和用户目录 .local/bin/claude.exe。Mac 沿用原路径。安装方须在客户端配置旁的 vibe-claude 目录显式配置 SDK 和与本版完全一致的 claude.mjs。旧脚本不匹配时拒绝加载。未配置不代表已就绪。仅验证离线替身，未调用真实 Claude。

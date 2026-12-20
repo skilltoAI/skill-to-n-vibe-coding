@@ -445,3 +445,233 @@ async fn happy_lab() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn mixed_pair_replacement_is_device_scoped() -> Result<()> {
+    let (db, _, _, _) = setup()?;
+    let mut d = db.lock().unwrap();
+    let first = format!("v2-{}", &nonce()[..32]);
+    let second = format!("v2-{}", &nonce()[..32]);
+    let pair = |d: &mut Db, token: &str, src: &str, key: &str, valid: bool| -> Result<()> {
+        let id = d.call(token, "pair", &json!({"target":A}))?["id"].clone();
+        let grant = if valid {
+            json!({"grant":{"id":key,"caps":if key==first{json!(["files","vibe"])}else{json!(["files"])},"recipient":src}})
+        } else {
+            V::Null
+        };
+        for (phase, who) in ["b", token, "b"].into_iter().enumerate() {
+            d.call(
+                who,
+                "pairStep",
+                &json!({"phase":phase,"id":id,"payload":grant}),
+            )?;
+        }
+        Ok(())
+    };
+    pair(&mut d, "a", B, &first, true)?;
+    pair(&mut d, "c", C, &first, true)?;
+    let req = json!({"kind":"files","route":"direct","target":A,"credential":first});
+    let file = d.call("a", "start", &req)?;
+    let other = d.call("c", "start", &req)?;
+    let mut vibe = req.clone();
+    vibe["kind"] = json!("vibe");
+    let task = d.call("a", "start", &vibe)?;
+    pair(&mut d, "a", B, &second, false)?;
+    assert!(d.live.contains_key(field(&file, "id")?));
+    pair(&mut d, "a", B, &second, true)?;
+    for item in [task, file] {
+        assert!(!d.live.contains_key(field(&item, "id")?));
+    }
+    assert!(d.live.contains_key(field(&other, "id")?));
+    assert!(d.call("a", "start", &req).is_err());
+    d.call("c", "start", &vibe)?;
+    vibe["credential"] = json!(second);
+    assert!(d.call("a", "start", &vibe).is_err());
+    vibe["kind"] = json!("files");
+    d.call("a", "start", &vibe)?;
+    d.call("b", "revokeCredential", &json!({"credential":first}))?;
+    assert!(!d.live.contains_key(field(&other, "id")?));
+    Ok(())
+}
+#[test]
+fn owner_ticket_requires_current_ownership() -> Result<()> {
+    let (db, _, _, _) = setup()?;
+    let mut d = db.lock().unwrap();
+    let msg = json!({"pairVersion":3});
+    d.call("c", "status", &msg)?;
+    let s = d.call("a", "status", &msg)?;
+    let key = s["ownerLinks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["src"] == B && x["host"] == C)
+        .unwrap()["credential"]
+        .clone();
+    let req = json!({"kind":"files","route":"direct","target":C,"credential":key});
+    let t = d.call("a", "start", &req)?;
+    assert!(t["owner_secret"].is_string());
+    assert!(d.call("b", "start", &req).is_err());
+    d.sql
+        .execute("UPDATE devices SET sub='b' WHERE id=?", [C])?;
+    assert!(d.call("a", "start", &req).is_err());
+    Ok(())
+}
+#[test]
+fn migration_uses_successful_device_evidence() -> Result<()> {
+    let db = tests::setup();
+    let d = db.lock().unwrap();
+    d.sql
+        .execute_batch("DROP TABLE vibe_pairs;DROP TABLE vibe_ceiling;")?;
+    d.sql
+        .execute_batch(include_str!("../../../migrations/008.sql"))?;
+    d.sql.execute_batch("INSERT INTO paired_access VALUES('100000002','a','earlier',10),('100000002','a','later',20);
+    INSERT INTO audit(actor,event,object,ts) VALUES('100000001','paired','100000002',10),('100000001','paired','100000002',20);")?;
+    d.sql
+        .execute_batch(include_str!("../../../migrations/009.sql"))?;
+    assert_eq!(
+        d.sql.query_row(
+            "SELECT credential FROM vibe_pairs WHERE standard=1 AND vibe=0",
+            [],
+            |row| row.get::<_, String>(0)
+        )?,
+        "later"
+    );
+    Ok(())
+}
+
+#[test]
+fn migration_refuses_ties_and_unattributed_records() -> Result<()> {
+    for audit in [
+        "",
+        "INSERT INTO audit(actor,event,object,ts) VALUES('100000001','paired','100000002',50)",
+    ] {
+        let db = tests::setup();
+        let d = db.lock().unwrap();
+        d.sql
+            .execute_batch("DROP TABLE vibe_pairs;DROP TABLE vibe_ceiling;")?;
+        d.sql
+            .execute_batch(include_str!("../../../migrations/008.sql"))?;
+        d.sql.execute_batch("INSERT INTO paired_access VALUES('100000002','a','one',50),('100000002','a','two',50);")?;
+        d.sql.execute_batch(audit)?;
+        d.sql
+            .execute_batch(include_str!("../../../migrations/009.sql"))?;
+        assert_eq!(
+            d.sql
+                .query_row("SELECT count(*) FROM vibe_pairs", [], |r| r
+                    .get::<_, i64>(0))?,
+            0
+        );
+    }
+    Ok(())
+}
+#[test]
+fn replacing_with_the_same_key_changes_revision() -> Result<()> {
+    let (db, _, _, _) = setup()?;
+    let mut d = db.lock().unwrap();
+    let old = d.call("a", "status", &json!({"pairVersion":3}))?["vibePairs"][0].clone();
+    let id = d.call("a", "pair", &json!({"target":A}))?["id"].clone();
+    let grant = json!({"grant":{"id":old["credential"],"caps":["vibe"],"recipient":B}});
+    for (phase, who) in ["b", "a", "b"].into_iter().enumerate() {
+        d.call(
+            who,
+            "pairStep",
+            &json!({"phase":phase,"id":id,"payload":grant}),
+        )?;
+    }
+    let updated = d.call("a", "status", &json!({"pairVersion":3}))?["vibePairs"][0].clone();
+    assert_eq!(old["credential"], updated["credential"]);
+    assert!(updated["revision"].is_string());
+    assert_ne!(old["revision"], updated["revision"]);
+    Ok(())
+}
+#[test]
+fn owner_default_vibe_and_explicit_disable() -> Result<()> {
+    let (db, _, _, _) = setup()?;
+    let mut d = db.lock().unwrap();
+    d.sql
+        .execute("DELETE FROM audit WHERE event='vibePolicy'", [])?;
+    d.sql.execute("UPDATE devices SET policy=4095", [])?;
+    d.sql.execute("UPDATE users SET policy=4095", [])?;
+    let msg = json!({"pairVersion":3});
+    d.call("c", "status", &msg)?;
+    let s = d.call("a", "status", &msg)?;
+    let key = s["ownerLinks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["src"] == B && x["host"] == C)
+        .unwrap()["credential"]
+        .clone();
+    let req = json!({"kind":"vibe","route":"direct","target":C,"credential":key});
+    let t = d.call("a", "start", &req)?;
+    assert_eq!(
+        d.live[field(&t, "id")?].b.owner_secret.as_deref(),
+        t["owner_secret"].as_str()
+    );
+    d.call("c", "vibePolicy", &json!({"mask":0}))?;
+    assert!(d.call("a", "start", &req).is_err());
+    assert!(!d.live.contains_key(field(&t, "id")?));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owner_quic_without_user_password() -> Result<()> {
+    let (db, _, _, _) = setup()?;
+    let (ep, cert) = link::endpoint("127.0.0.1:0".parse()?)?;
+    let addr = ep.local_addr()?;
+    tokio::spawn(relay::serve(ep, db.clone()));
+    let (a, b) = {
+        let mut d = db.lock().unwrap();
+        d.call("c", "vibePolicy", &json!({"mask":VIBE_HOST}))?;
+        let msg = json!({"pairVersion":3});
+        d.call("c", "status", &msg)?;
+        let s = d.call("a", "status", &msg)?;
+        let key = s["ownerLinks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["src"] == B && x["host"] == C)
+            .unwrap()["credential"]
+            .clone();
+        let req = json!({"kind":"vibe","route":"direct","target":C,"credential":key});
+        let a: Ticket = serde_json::from_value(d.call("a", "start", &req)?)?;
+        let b = d.live[&a.id].b.clone();
+        (a, b)
+    };
+    let (x, y) = tokio::try_join!(
+        link::bounded(
+            addr,
+            &cert,
+            &a,
+            true,
+            a.owner_secret.as_deref().unwrap(),
+            b""
+        ),
+        link::bounded(
+            addr,
+            &cert,
+            &b,
+            false,
+            b.owner_secret.as_deref().unwrap(),
+            b""
+        )
+    )?;
+    let host = Host::open(std::path::Path::new(":memory:"), Default::default())?;
+    let mut scope = grant(&a.request.credential);
+    scope["deviceId"] = json!(C);
+    tokio::spawn(async move {
+        let _ = vibe::serve(&y, move |q| {
+            let h = host.clone();
+            let g = scope.clone();
+            async move { h.wire(&g, &q).await }
+        })
+        .await;
+    });
+    let reply = vibe::call(&x, &json!({"op":"catalog","args":{}})).await?;
+    assert_eq!(reply["data"]["deviceId"], C);
+    db.lock()
+        .unwrap()
+        .call("c", "vibePolicy", &json!({"mask":0}))?;
+    assert!(!db.lock().unwrap().live.contains_key(&a.id));
+    Ok(())
+}

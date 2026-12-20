@@ -409,7 +409,7 @@ fn install_skill(profile: &str) -> Result<std::path::PathBuf> {
         "codex" => home.join(".agents/skills"),
         "claude" => home.join(".claude/skills"),
         "cursor" => home.join(".cursor/skills"),
-        _ => dirs::download_dir().unwrap_or(home).join("snv-skill-2.3.0"),
+        _ => dirs::download_dir().unwrap_or(home).join("snv-skill-2.4.0"),
     };
     let dest = base.join("skillto-n-vibe");
     let files = [

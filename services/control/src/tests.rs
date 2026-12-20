@@ -480,7 +480,7 @@ fn paired_inline_mapping_is_private_and_revocable() {
         d.call(
             account,
             "pairStep",
-            &json!({"id":id,"phase":phase,"payload":{"grant":{"id":key}}}),
+            &json!({"id":id,"phase":phase,"payload":{"grant":{"id":key,"caps":["mapping"]}}}),
         )
         .unwrap();
     }

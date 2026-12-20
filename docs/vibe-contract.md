@@ -1,5 +1,10 @@
 # Happy ↔ skillto-n-vibe / V1
 
+## 2.4.0 覆盖规则
+
+配对 v3 的 revision 为每台接收设备独立的不透明版本。即便重复使用相同口令，也必须按 catalog 当前值传入。不能从 grantId 推导。配对变化后清空选择并重新获取目录，不重放旧任务。 下文不一致的授权约束仅适用于旧版。
+
+
 联调规范，功能以实际返回为准。启动 `snv-mcp --stdio --profile happy`，通过子进程环境传 SNV_BINDING（64 位本机绑定密钥，只由用户绑定，不放 argv、聊天、日志）。保留以下九个 V1 工具，支持管理的版本另有 [snv_vibe_manage](vibe-crud.md)。MCP initialize、tools/list、tools/call，逐行 JSON-RPC。优先读 result.structuredContent，回退 JSON.parse(result.content[0].text)。不要把目录或历史自动注入模型上下文。
 
 成功与失败外层如下。下文返回仅列 data。每次可带 requestId（字符串，至多 128 字节）。所有时间均为 Unix 毫秒。

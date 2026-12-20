@@ -25,7 +25,7 @@ impl Db {
             ensure!(self.policy(target)?.1 & LOGIN != 0);
             ensure!(
                 self.sql.query_row(
-                    "SELECT pair_version=2 AND last_seen>unixepoch()-15 FROM devices WHERE id=?",
+                    "SELECT pair_version>=2 AND last_seen>unixepoch()-15 FROM devices WHERE id=?",
                     [target],
                     |r| r.get::<_, bool>(0)
                 )?,
@@ -99,11 +99,7 @@ impl Db {
                         && if revoke {
                             l.a.request.credential == key
                         } else {
-                            if l.a.request.kind == "vibe" {
-                                l.a.src == *me
-                            } else {
-                                self.policy(&l.a.src).is_ok_and(|a| a.0 == u.sub)
-                            }
+                            l.a.src == *me
                         }
                 })
                 .map(|(k, _)| k.clone())
@@ -142,25 +138,37 @@ impl Db {
         });
         let payload = &v["payload"];
         ensure!(payload.to_string().len() < 10000);
+        let mut replaced = None;
         if p.phase == 2 && !payload.is_null() {
             let credential = field(&payload["grant"], "id")?;
             ensure!(credential.starts_with("v2-") && credential_allows(credential, "desktop"));
             let tx = self.sql.unchecked_transaction()?;
-            if payload["grant"]["caps"] == json!(["vibe"]) {
+            let caps = payload["grant"]["caps"].as_array().context("caps")?;
+            let vibe = caps.iter().any(|s| s == "vibe");
+            let standard = caps.iter().any(|s| s != "vibe");
+            ensure!(vibe || standard);
+            if vibe {
                 ensure!(payload["grant"]["recipient"] == p.src);
                 ensure!(tx.query_row("SELECT count(*) FROM users u JOIN devices d USING(sub) WHERE (d.id=? AND d.sub=? AND (d.policy & u.policy & 4096)!=0) OR (d.id=? AND (d.policy & u.policy & 8192)!=0)",params![p.src,p.sub,me],|r|r.get::<_,i64>(0))?==2,"enable Vibe first");
-                tx.execute("INSERT INTO vibe_pairs(host,src,recipient,credential) VALUES(?,?,?,?) ON CONFLICT(host,src) DO UPDATE SET credential=excluded.credential,recipient=excluded.recipient",params![me,p.src,p.sub,credential])?;
-            } else {
-                tx.execute(
-                "INSERT OR IGNORE INTO paired_access(device,recipient,credential) VALUES(?,?,?)",
-                params![me, p.sub, credential],
-            )?;
             }
+            tx.execute("INSERT INTO vibe_pairs(host,src,recipient,credential,vibe,standard) VALUES(?,?,?,?,?,?) ON CONFLICT(host,src) DO UPDATE SET credential=excluded.credential,recipient=excluded.recipient,vibe=excluded.vibe,standard=excluded.standard,revision=excluded.revision,created=unixepoch()",params![me,p.src,p.sub,credential,vibe,standard])?;
+            replaced = Some(p.src.clone());
             audit(&tx, &p.src, "paired", me)?;
             tx.commit()?;
         }
         p.payload = payload.clone();
         p.phase += 1;
+        if let Some(src) = replaced {
+            let ids = self
+                .live
+                .iter()
+                .filter(|(_, l)| l.a.src == src && l.a.request.target == *me)
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>();
+            for id in ids {
+                self.stop(&id, "pair replaced")?;
+            }
+        }
         Ok(json!({}))
     }
 }

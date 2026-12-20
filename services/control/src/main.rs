@@ -90,7 +90,7 @@ fn rows(c: &Connection, q: &str, args: impl rusqlite::Params) -> Result<V> {
 impl Db {
     fn new(sql: Connection, admin: String, cert: String, addr: String) -> Result<Self> {
         let version: i64 = sql.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!((0..=8).contains(&version), "unsupported database version");
+        ensure!((0..=9).contains(&version), "unsupported database version");
         if version == 0 {
             sql.execute_batch(include_str!("../../../migrations/001.sql"))?;
         }
@@ -115,6 +115,14 @@ impl Db {
         if version < 8 {
             sql.execute_batch(include_str!("../../../migrations/008.sql"))?;
         }
+        if version < 9 {
+            if version > 0
+                && let Some(path) = sql.path().filter(|p| !p.is_empty())
+            {
+                sql.execute("VACUUM INTO ?", [format!("{path}.pre-v9-{}", nonce())])?;
+            }
+            sql.execute_batch(include_str!("../../../migrations/009.sql"))?;
+        }
         sql.execute("DELETE FROM device_logins WHERE expires<=unixepoch()", [])?;
         let auth = sql.prepare("SELECT digest,device,l.sub,expires FROM device_logins l JOIN devices d ON d.id=l.device AND d.sub=l.sub JOIN users u ON u.sub=l.sub WHERE NOT EXISTS(SELECT 1 FROM login_denials WHERE (scope='user' AND subject=l.sub) OR (scope='device' AND subject=l.device))")?
             .query_map([], |r| Ok((r.get(0)?, Login {device:r.get(1)?,sub:r.get(2)?,expires:r.get::<_,i64>(3)? as u64})))?
@@ -138,16 +146,53 @@ impl Db {
     fn policy(&self, id: &str) -> Result<(String, u32)> {
         Ok(self.sql.query_row("SELECT u.sub,u.policy & d.policy FROM devices d JOIN users u USING(sub) WHERE d.id=? AND u.enabled=1 AND d.enabled=1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?)
     }
+    fn owner_policy(&self, id: &str) -> Result<u32> {
+        let (sub, p) = self.policy(id)?;
+        if self.sql.query_row(
+            "SELECT EXISTS(SELECT 1 FROM audit WHERE actor=? AND event='vibePolicy')",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(p);
+        }
+        let mut bits = VIBE_HOST | VIBE_USE;
+        for (scope, key) in [("device", id), ("user", sub.as_str())] {
+            bits &= self
+                .sql
+                .query_row(
+                    "SELECT mask FROM vibe_ceiling WHERE scope=? AND subject=?",
+                    params![scope, key],
+                    |r| r.get::<_, u32>(0),
+                )
+                .optional()?
+                .unwrap_or(bits);
+        }
+        Ok(p | bits)
+    }
+    fn owner_link(&self, src: &str, r: &Request) -> Result<bool> {
+        Ok(self.sql.query_row("SELECT EXISTS(SELECT 1 FROM owner_links l JOIN devices a ON a.id=l.src AND a.sub=l.sub JOIN devices b ON b.id=l.host AND b.sub=l.sub WHERE l.host=? AND l.src=? AND l.credential=? AND a.pair_version>=3 AND b.pair_version>=3)",params![r.target,src,r.credential],|r|r.get(0))?)
+    }
     fn validate(&self, src: &str, r: &Request) -> Result<Option<Service>> {
         ensure!(src != r.target);
         let (sub, a) = self.policy(src)?;
         membership::allows(&self.sql, &sub, &r.route)?;
-        let (_, b) = self.policy(&r.target)?;
-        r.check(a, b)?;
-        if r.kind == "vibe" {
-            ensure!(self.sql.query_row("SELECT EXISTS(SELECT 1 FROM vibe_pairs WHERE host=? AND src=? AND recipient=? AND credential=?)",params![r.target,src,sub,r.credential],|row|row.get::<_,bool>(0))?,"vibe pairing required");
-        } else if r.credential.starts_with("v2-") {
-            ensure!(self.sql.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND (sub=?2 OR EXISTS(SELECT 1 FROM paired_access WHERE device=?1 AND recipient=?2 AND credential=?3)))",params![r.target,sub,r.credential],|row|row.get::<_,bool>(0))?,"re-pair required");
+        let (target_sub, b) = self.policy(&r.target)?;
+        if self.owner_link(src, r)? {
+            r.check(self.owner_policy(src)?, self.owner_policy(&r.target)?)?;
+        } else {
+            r.check(a, b)?;
+        }
+        if r.credential.starts_with("v2-") {
+            ensure!((target_sub==sub && self.owner_link(src,r)?) || self.sql.query_row("SELECT EXISTS(SELECT 1 FROM vibe_pairs WHERE host=? AND src=? AND recipient=? AND credential=? AND CASE WHEN ?='vibe' THEN vibe ELSE standard END)",params![r.target,src,sub,r.credential,r.kind],|row|row.get::<_,bool>(0))?,"re-pair required");
+        } else if !r.temporary {
+            ensure!(
+                !self.sql.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM vibe_pairs WHERE host=? AND src=?)",
+                    params![r.target, src],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "re-pair required"
+            );
         }
         if let Some(s) = inline_service(src, r)? {
             ensure!(r.credential.starts_with("v2-"), "pair required");
@@ -390,8 +435,20 @@ impl Db {
             };
             c.execute(
                 "UPDATE devices SET last_seen=unixepoch(),platform=?,pair_version=? WHERE id=?",
-                (platform, if v["pairVersion"] == 2 { 2 } else { 0 }, id),
+                (
+                    platform,
+                    match v["pairVersion"].as_u64() {
+                        Some(3) => 3,
+                        Some(2) => 2,
+                        _ => 0,
+                    },
+                    id,
+                ),
             )?;
+            if v["pairVersion"] == 3 {
+                c.execute("INSERT OR IGNORE INTO owner_links SELECT d.id,?1,?2,'v2-'||lower(hex(randomblob(16))) FROM devices d WHERE d.id<>?1 AND d.sub=?2 AND d.pair_version=3",params![id,user.sub])?;
+                c.execute("INSERT OR IGNORE INTO owner_links SELECT ?1,d.id,?2,'v2-'||lower(hex(randomblob(16))) FROM devices d WHERE d.id<>?1 AND d.sub=?2 AND d.pair_version=3",params![id,user.sub])?;
+            }
             let code = c
                 .query_row(
                     "SELECT code FROM account_share_codes WHERE sub=?",
@@ -424,15 +481,16 @@ impl Db {
                 .collect();
             return Ok(
                 json!({"enabled":true,"cert":self.cert,"relay":self.addr,"id":id,"policy":p,"tickets":tickets,"active":active,
- "vibeVersion":1,"vibeInbound":rows(c,"SELECT src AS device,credential FROM vibe_pairs WHERE host=?",[id])?,"vibePairs":rows(c,"SELECT host AS device,credential FROM vibe_pairs WHERE src=? AND recipient=?",params![id,user.sub])?,
- "pairVersion":2,"pairRequests":self.pending(id),"pairAccess":rows(c,"SELECT device,credential FROM paired_access WHERE recipient=?",[&user.sub])?,
+ "vibeVersion":1,"vibeInbound":rows(c,"SELECT src AS device,credential,revision FROM vibe_pairs WHERE host=? AND vibe=1",[id])?,"vibePairs":rows(c,"SELECT host AS device,credential,revision FROM vibe_pairs WHERE src=? AND recipient=? AND vibe=1",params![id,user.sub])?,
+ "ownerPolicy":self.owner_policy(id)?,"ownerLinks":rows(c,"SELECT l.src,l.host,l.credential FROM owner_links l JOIN devices a ON a.id=l.src AND a.sub=l.sub JOIN devices b ON b.id=l.host AND b.sub=l.sub WHERE l.sub=?1 AND (l.src=?2 OR l.host=?2) AND a.enabled AND b.enabled AND a.pair_version=3 AND b.pair_version=3",params![user.sub,id])?,
+ "pairVersion":3,"pairRequests":self.pending(id),"pairAccess":rows(c,"SELECT host AS device,credential,revision FROM vibe_pairs WHERE recipient=? AND src=? AND standard=1",params![user.sub,id])?,
  "shareCode":code,
  "shares":rows(c,"SELECT s.device,u.name,s.created,s.grant_id AS grantId FROM device_shares s JOIN devices d ON d.id=s.device JOIN users u ON u.sub=s.recipient WHERE d.sub=?", [&user.sub])?,
  "devices":rows(c,"SELECT d.id,d.name,d.last_seen,d.platform,d.pair_version,d.sub=?1 AS mine,
- (d.sub<>?1 AND NOT EXISTS(SELECT 1 FROM device_shares s WHERE s.device=d.id AND s.recipient=?1) AND NOT EXISTS(SELECT 1 FROM paired_access p WHERE p.device=d.id AND p.recipient=?1)) AS vibe_only
+ (d.sub<>?1 AND NOT EXISTS(SELECT 1 FROM device_shares s WHERE s.device=d.id AND s.recipient=?1) AND NOT EXISTS(SELECT 1 FROM vibe_pairs p WHERE p.host=d.id AND p.recipient=?1 AND p.src=?2 AND p.standard=1)) AS vibe_only
  FROM devices d JOIN users u USING(sub)
  WHERE d.enabled AND u.enabled AND (d.policy & u.policy & 1) != 0
- AND (d.sub=?1 OR EXISTS(SELECT 1 FROM device_shares s WHERE s.device=d.id AND s.recipient=?1) OR EXISTS(SELECT 1 FROM paired_access p WHERE p.device=d.id AND p.recipient=?1) OR (?3 AND EXISTS(SELECT 1 FROM vibe_pairs v WHERE v.host=d.id AND v.recipient=?1 AND v.src=?2))) ORDER BY d.name,d.id",params![user.sub,id,v["vibeVersion"]==1])?,
+ AND (d.sub=?1 OR EXISTS(SELECT 1 FROM device_shares s WHERE s.device=d.id AND s.recipient=?1) OR EXISTS(SELECT 1 FROM vibe_pairs p WHERE p.host=d.id AND p.recipient=?1 AND p.src=?2 AND p.standard=1) OR (?3 AND EXISTS(SELECT 1 FROM vibe_pairs v WHERE v.host=d.id AND v.recipient=?1 AND v.src=?2))) ORDER BY d.name,d.id",params![user.sub,id,v["vibeVersion"]==1])?,
  "services":rows(c,"SELECT * FROM services WHERE active AND (owner=? OR grantee=?)",(id,id))?,
  "traffic":rows(c,"SELECT * FROM traffic WHERE sub=? ORDER BY month DESC LIMIT 200",[&user.sub])?,
  "membership":membership::current(c,&user.sub)?, "plans":membership::plans(),
@@ -584,6 +642,7 @@ impl Db {
                 let expires = now() + 30;
                 c.execute("INSERT INTO sessions(id,payer,src,dst,kind,route,service,entry,inline_spec) VALUES(?,?,?,?,?,?,?,?,?)",params![sid,user.sub,id,r.target,r.kind,r.route,r.service.as_ref().filter(|i|!i.starts_with("inline:")),r.entry,r.service.as_ref().filter(|i|i.starts_with("inline:"))])?;
                 let a = Ticket {
+                    owner_secret: self.owner_link(id, &r)?.then(nonce),
                     id: sid.clone(),
                     src: id.clone(),
                     request: r,

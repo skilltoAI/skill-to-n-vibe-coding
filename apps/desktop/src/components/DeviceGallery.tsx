@@ -186,7 +186,7 @@ export function DeviceGallery({
     .map((d) =>
       d.mine !== 1 && aliases[d.id] ? { ...d, name: aliases[d.id] } : d,
     )
-    .filter((x) => x.id !== self);
+    ;
   const own = devices.filter((d) => d.mine === 1);
   const list = peers.filter((d) => !group || d.mine === (group === 1 ? 1 : 0));
   const shown = list.filter(
@@ -287,7 +287,7 @@ export function DeviceGallery({
                 onChange={(e) => change(e.target.value)}
               />
             </label>
-            {editing.id !== self && (
+            {editing.id !== self && editing.mine!==1 && (
               <>
                 <label>
                   {zh ? "对端口令" : "Peer passcode"}
@@ -490,7 +490,7 @@ export function DeviceGallery({
               <div className="tile-label">
                 <strong title={d.name}>{d.name}</strong>
                 <small>{formatId(d.id)}</small>
-                <select
+                {d.id===self?<small>{zh?"本机":"This device"}</small>:<select
                   className="link-choice"
                   aria-label={zh ? "连接线路" : "Connection route"}
                   value={link}
@@ -504,9 +504,9 @@ export function DeviceGallery({
                 >
                   <option value="direct">P2P</option>
                   <option value="relay">{zh ? "高速中继" : "Relay"}</option>
-                </select>
+                </select>}
               </div>
-              <div className="tile-actions">
+              {d.id!==self && <div className="tile-actions">
                 {[
                   "desktop",
                   "terminal",
@@ -542,8 +542,8 @@ export function DeviceGallery({
                     </button>
                   );
                 })}
-              </div>
-              {stats?.(d.id)}
+              </div>}
+              {d.id!==self && stats?.(d.id)}
             </section>
           );
         })}

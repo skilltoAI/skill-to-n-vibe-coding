@@ -22,7 +22,7 @@ type Item = {
   sessionId?: string;
   name?: string;
 };
-type Page = { items: Item[]; more?: boolean; nextCursor?: string };
+type Page = { partial?:boolean; items: Item[]; more?: boolean; nextCursor?: string };
 type Tool = {
   actions?: string[];
   id: string;
@@ -44,14 +44,14 @@ export type Scope = {
   management?: string[];
   registrationPaths?: string[];
   extra?: Scope[];
-  recipient: string;
+
   models: Model[];
   projects: Item[];
   actions: string[];
   toolId?: string;
 };
 export const blank = (): Scope => ({
-  recipient: "",
+
   toolId: "codex",
   models: [],
   projects: [],
@@ -66,20 +66,12 @@ const actions: Record<string, string[]> = {
   approval: ["每轮须本机批准", "Approve each turn locally"],
   path: ["项目路径", "Project paths"],
 };
-const management: Record<string, string[]> = {
-  "project.register": ["注册指定目录", "Register approved folders"],
-  "project.update": ["更改共享显示名", "Rename shared project"],
-  "project.unshare": ["解除项目共享", "Unshare project"],
-  "session.hide": ["对接收端隐藏会话", "Hide for recipient"],
-  "session.rename": ["修改原生会话名", "Rename in Codex"],
-  "session.archive": ["原生归档", "Archive in Codex"],
-  "session.restore": ["恢复归档", "Restore in Codex"],
-};
 const label = (zh: boolean, x: string) => actions[x]?.[zh ? 0 : 1] ?? x;
 
 export type Review = {
+  recipient:string;
   token: string;
-  recipient: string;
+
   model: string;
   kind: string;
   cwd: string;
@@ -139,8 +131,8 @@ export function VibePolicy({
       <p>
         {t(
           zh,
-          "另建专用口令，指定接收设备和资源。旧口令和临时口令不含 Vibe。",
-          "Create a dedicated passcode for one recipient. Existing and temporary passcodes exclude Vibe.",
+          "同账号默认免口令。跨账号可组合授权多项业务，临时口令不含 Vibe。",
+          "Your devices connect automatically by default. Other accounts can use a combined passcode. Temporary codes exclude Vibe.",
         )}
       </p>
       {error && <p role="alert">{error}</p>}
@@ -222,6 +214,7 @@ export function Models({
       <summary>
         {t(zh, "模型", "Models")} · {models.length}
       </summary>
+      {value && change && <label><input type="checkbox" checked={models.every(m=>value.models.some(x=>x.id===m.id))} onChange={e=>change({...value,models:e.target.checked?models:[]})}/>{t(zh,"全选当前模型","Select all listed models")} · {value.models.length}/{models.length}</label>}
       {models.map((m) => (
         <label key={m.id}>
           {value && change && (
@@ -268,284 +261,52 @@ export function Models({
     </details>
   );
 }
-function Pick({
-  zh,
-  value,
-  change,
-  parent,
-}: {
-  zh: boolean;
-  value: Scope;
-  change: (s: Scope) => void;
-  parent?: Item;
-}) {
-  const [items, set] = useState<Item[]>([]),
-    [more, next] = useState(false),
-    [error, fail] = useState(false);
-  const [offset, step] = useState(0);
-  useEffect(() => {
-    let alive = true;
-    call<Page>("vibeHistory", {
-      tool: value.toolId,
-      project: parent?.key,
-      offset,
-    }).then(
-      (p) => {
-        if (!alive) return;
-        set((prev) => [
-          ...(offset ? prev : []),
-          ...p.items.map((v) => ({ ...v, offset })),
-        ]);
-        next(!!p.more);
-      },
-      () => {
-        if (alive) fail(true);
-      },
-    );
-    return () => {
-      alive = false;
-    };
-  }, [offset, parent?.key, value.toolId]);
-  return (
-    <div className="vb-tree">
-      {items.map((x) => {
-        const list = parent?.sessions ?? (parent ? [] : value.projects);
-        const key = parent ? "id" : "key";
-        const selected = list.find((y) => y[key] === x[key]);
-        return (
-          <div key={x[key]}>
-            <label>
-              <input
-                type="checkbox"
-                checked={!!selected}
-                onChange={(e) => {
-                  const result = e.target.checked
-                    ? [...list, x]
-                    : list.filter((y) => y[key] !== x[key]);
-                  change({
-                    ...value,
-                    projects: parent
-                      ? value.projects.map((p) =>
-                          p.key === parent.key ? { ...p, sessions: result } : p,
-                        )
-                      : result,
-                  });
-                }}
-              />
-              {parent ? x.title || x.id : x.path}
-            </label>
-            {selected &&
-              !parent &&
-              (value.actions.includes("continue") ||
-                value.actions.includes("history") ||
-                value.management?.some((op) => op.startsWith("session."))) && (
-                <details>
-                  <summary>
-                    {t(zh, "另选已有会话", "Select existing sessions")} ·{" "}
-                    {selected.sessions?.length ?? 0}
-                  </summary>
-                  <Pick
-                    zh={zh}
-                    value={value}
-                    change={change}
-                    parent={selected}
-                  />
-                </details>
-              )}
-          </div>
-        );
-      })}
-      {error && <small>{t(zh, "读取失败", "Read failed")}</small>}
-      {!error && !items.length && (
-        <small>{t(zh, "暂无记录", "No records")}</small>
-      )}
-      {more && (
-        <button
-          type="button"
-          onClick={() => {
-            next(false);
-            step(offset + 5);
-          }}
-        >
-          {t(zh, "再加载 5 项", "Load 5 more")}
-        </button>
-      )}
-    </div>
-  );
+function ResourceEditor({value,zh,change}:{value:Scope;zh:boolean;change:(s:Scope)=>void}){
+  const [items,setItems]=useState<Item[]>([]),[error,fail]=useState(false),[busy,lock]=useState(true),[retry,again]=useState(0);
+  useEffect(()=>{
+    let live=true;
+    lock(true);fail(false);setItems([]);
+    (async()=>{
+      const result=new Map<string,Item>();
+      for(let offset=0;live;offset+=5){
+        const p=await call<Page>("vibeHistory",{tool:value.toolId,offset});
+        if(p.partial || (p.more && p.items.length!==5)) throw Error();
+        for(const item of p.items){
+          if(!item.key || result.has(item.key)) throw Error();
+          result.set(item.key,{...item,offset});
+        }
+        if(!p.more)break;
+      }
+      if(live)setItems([...result.values()]);
+    })().catch(()=>{if(live)fail(true)}).finally(()=>{if(live)lock(false)});
+    return ()=>{live=false};
+  },[value.toolId,retry]);
+  const selected=new Set(value.projects.map(x=>x.key));
+  return <div>
+    <Models zh={zh} value={value} change={change}/>
+    <details open className="vb-tree"><summary>{t(zh,"项目","Projects")} · {value.projects.length}/{items.length}</summary>
+      {error?<button type="button" onClick={()=>again(retry+1)}>{t(zh,"未能读取全部项目，重试","Incomplete list. Retry")}</button>:busy?"…":!items.length?t(zh,"暂无项目","No projects"):<>
+        <label><input type="checkbox" checked={items.every(x=>selected.has(x.key))} onChange={e=>change({...value,projects:e.target.checked?items:[]})}/>{t(zh,"全选当前项目","Select all current projects")}</label>
+        {items.map(x=><label key={x.key}><input type="checkbox" checked={selected.has(x.key)} onChange={e=>change({...value,projects:e.target.checked?[...value.projects,x]:value.projects.filter(y=>y.key!==x.key)})}/>{x.path||x.key}</label>)}
+      </>}
+    </details>
+  </div>
 }
-export function VibeEditor({
-  value,
-  change,
-  zh,
-}: {
-  value: Scope;
-  change: (s: Scope) => void;
-  zh: boolean;
-}) {
-  const all = [{ ...value, extra: undefined }, ...(value.extra ?? [])].filter(
-    (s) => ["codex", "claude", "antigravity"].includes(s.toolId ?? ""),
-  );
-  if (!all.length) all.push({ ...blank(), recipient: value.recipient });
-  const update = (resources: Scope[]) =>
-    change({
-      ...resources[0],
-      recipient: value.recipient,
-      extra: resources.slice(1),
-    });
-  const names: Record<string, string> = {
-    codex: "Codex · App Server",
-    claude: "Claude Code · Agent SDK",
-    antigravity: "Antigravity · ACP",
-  };
-  return (
-    <div className="vb-editor">
-      <label>
-        {t(zh, "接收设备 ID", "Recipient device ID")}
-        <input
-          required
-          pattern="[0-9]{9}"
-          value={value.recipient}
-          onChange={(e) =>
-            change({ ...value, recipient: e.target.value.replace(/\s/g, "") })
-          }
-        />
-      </label>
-      <div className="nvrow">
-        {Object.entries(names).map(([id, name]) => (
-          <label key={id}>
-            <input
-              type="checkbox"
-              checked={all.some((s) => s.toolId === id)}
-              disabled={all.length === 1 && all[0].toolId === id}
-              onChange={(e) =>
-                update(
-                  e.target.checked
-                    ? [
-                        ...all,
-                        {
-                          ...blank(),
-                          toolId: id,
-                          actions:
-                            id === "antigravity"
-                              ? ["titles"]
-                              : id === "claude"
-                                ? [...blank().actions, "approval"]
-                                : blank().actions,
-                        },
-                      ]
-                    : all.filter((s) => s.toolId !== id),
-                )
-              }
-            />
-            {name}
-          </label>
-        ))}
-      </div>
-      {all.map((value, i) => (
-        <details key={value.toolId} open>
-          <summary>
-            {names[value.toolId!]} · {value.models.length}{" "}
-            {t(zh, "模型", "models")} · {value.projects.length}{" "}
-            {t(zh, "项目", "projects")}
-          </summary>
-          <ResourceEditor
-            value={value}
-            zh={zh}
-            change={(next) => update(all.map((s, j) => (i === j ? next : s)))}
-          />
-        </details>
-      ))}
+export function VibeEditor({value,change,zh}:{value:Scope;change:(s:Scope)=>void;zh:boolean}){
+  const names:Record<string,string>={codex:"Codex",claude:"Claude Code",antigravity:"Antigravity"};
+  const all:Scope[]=[{...value,extra:undefined},...(value.extra??[])].filter(s=>Object.keys(names).includes(s.toolId??""));
+  const update=(xs:Scope[])=>change({...xs[0],extra:xs.slice(1)});
+  const ids=Object.keys(names);
+  return <div className="vb-editor">
+    <small>{t(zh,"持此口令可管理所选项目及其全部已有和新增会话。新增工具、模型和项目需另选。","Passcode holders can manage all current and future sessions in selected projects. New tools, models and projects require selection.")}</small>
+    <div className="nvrow">
+      <label><input type="checkbox" checked={all.length===ids.length} onChange={e=>update(e.target.checked?ids.map(id=>all.find(x=>x.toolId===id)??{...blank(),toolId:id}):[{...blank(),toolId:""}])}/>{t(zh,"全选工具","All tools")} · {all.length}/{ids.length}</label>
+      {ids.map(id=><label key={id}><input type="checkbox" checked={all.some(x=>x.toolId===id)} onChange={e=>update(e.target.checked?[...all,{...blank(),toolId:id}]:all.length===1?[{...blank(),toolId:""}]:all.filter(x=>x.toolId!==id))}/>{names[id]}</label>)}
     </div>
-  );
-}
-function ResourceEditor({
-  value,
-  zh,
-  change,
-}: {
-  value: Scope;
-  zh: boolean;
-  change: (s: Scope) => void;
-}) {
-  return (
-    <div>
-      <Models zh={zh} value={value} change={change} />
-      <div className="nvrow">
-        {Object.keys(actions)
-          .filter((a) =>
-            value.toolId === "antigravity"
-              ? ["titles", "path"].includes(a)
-              : value.toolId !== "claude" || a !== "history",
-          )
-          .map((a) => (
-            <label key={a}>
-              <input
-                type="checkbox"
-                disabled={a === "approval" && value.toolId === "claude"}
-                checked={
-                  value.actions.includes(a) ||
-                  (a === "approval" && value.toolId === "claude")
-                }
-                onChange={(e) =>
-                  change({
-                    ...value,
-                    actions: e.target.checked
-                      ? [...value.actions, a]
-                      : value.actions.filter((x) => x !== a),
-                  })
-                }
-              />
-              {label(zh, a)}
-            </label>
-          ))}
-      </div>
-      <p>
-        {value.toolId === "antigravity"
-          ? t(
-              zh,
-              "仅共享目录，未启用推理。",
-              "Catalog only. Inference disabled.",
-            )
-          : value.toolId === "claude"
-            ? t(
-                zh,
-                "勾选续聊会保存 Claude 会话，回复可能包含已有上下文。检测到插件时拒绝回传。",
-                "Continuations save history and may reveal past context. Plugins block output.",
-              )
-            : t(
-                zh,
-                "续聊可能通过回复透露上下文。只勾选愿意共享的会话。续聊仅限文本，禁止写入和执行。",
-                "Replies may reveal prior context. Select sessions individually. Text-only continuations. No writing or execution.",
-              )}
-      </p>
-      {value.toolId === "codex" && (
-        <details className="vb-management" open={!!value.management?.length || undefined}>
-          <summary>{t(zh,"项目与会话管理","Project and session management")} · {value.management?.length ?? 0}</summary>
-          <p>{t(zh,"默认关闭。改名、归档和恢复会影响本机 Codex。管理会话需授权标题，恢复后需重新选择共享。不会删除文件或对话。","Off by default. Renaming, archiving and restoring affect local Codex. Session management requires titles. Re-share restored conversations explicitly. Files and conversations are never deleted.")}</p>
-          <div className="nvrow">
-            {Object.entries(management).map(([op, labels]) => {
-              const rights=value.management ?? [];
-              return <label key={op}>
-                <input type="checkbox" checked={rights.includes(op)}
-                  onChange={e=>change({...value,
-                    management:e.target.checked?[...rights,op]:rights.filter(x=>x!==op),
-                    registrationPaths:op==="project.register"&&!e.target.checked?[]:value.registrationPaths,
-                  })}/>
-                {labels[zh?0:1]}
-              </label>;
-            })}
-          </div>
-          {value.management?.includes("project.register") && <div>
-            <p>{t(zh,"输入本机已有目录的完整路径，每行一个。保存后 30 分钟内可注册，注册后沿用本工具的权限。不包含已有会话。","Enter existing local folders, one absolute path per line. Registration expires in 30 minutes. Registered folders use this tool’s permissions and exclude existing sessions.")}</p>
-            <textarea rows={3} aria-label={t(zh,"待注册目录","Approved folders")} value={(value.registrationPaths??[]).join("\n")}
-              onChange={e=>change({...value,registrationPaths:e.target.value.split("\n")})}/>
-          </div>}
-        </details>
-      )}
-      <strong>{t(zh, "授权项目", "Authorized projects")}</strong>
-      <Pick key={value.toolId} zh={zh} value={value} change={change} />
-    </div>
-  );
+    {all.map((s,i)=><details key={s.toolId} open><summary>{names[s.toolId!]} · {s.models.length} {t(zh,"模型","models")} · {s.projects.length} {t(zh,"项目","projects")}</summary>
+      <ResourceEditor zh={zh} value={s} change={next=>update(all.map((x,j)=>i===j?next:x))}/>
+    </details>)}
+  </div>
 }
 export function useCatalog(self: string, enabled: boolean, version: string) {
   const [data, set] = useState<Device[]>([]);

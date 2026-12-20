@@ -211,7 +211,9 @@ async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
         } else {
             None
         };
-        let password = if t.request.resume {
+        let password = if let Some(secret) = &t.owner_secret {
+            secret.clone()
+        } else if t.request.resume {
             if checked.is_none() {
                 ensure!(
                     saved(&slot_key(&t.request.credential)?)?.is_some(),
@@ -293,10 +295,21 @@ async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
     Ok(())
 }
 async fn launch(a: Auth, r: Request, pwd: String, quick: bool) -> Result<V> {
-    ensure!(r.resume || !pwd.is_empty(), "请输入目标设备口令");
+    ensure!(
+        r.resume
+            || !pwd.is_empty()
+            || access::is_owner(&CLIENT.lock().unwrap().snapshot, &r.target, &r.credential),
+        "请输入目标设备口令"
+    );
     let generation = CLIENT.lock().unwrap().generation;
     let t: Ticket = serde_json::from_value(a.call("start", &serde_json::to_value(r)?).await?)?;
-    let pwd = if t.request.resume {
+    ensure!(
+        t.owner_secret.is_some() || t.request.resume || !pwd.is_empty(),
+        "AUTH_CHANGED"
+    );
+    let pwd = if let Some(secret) = &t.owner_secret {
+        secret.clone()
+    } else if t.request.resume {
         saved(&grant(&t, true)?)?.context("需重新授权")?
     } else {
         pwd
@@ -508,7 +521,7 @@ async fn poll(app: AppHandle, mut a: Auth) {
         let res = a
             .call(
                 "status",
-                &json!({"platform":std::env::consts::OS,"pairVersion":2,"vibeVersion":1}),
+                &json!({"platform":std::env::consts::OS,"pairVersion":3,"vibeVersion":1}),
             )
             .await;
         if CLIENT
@@ -532,6 +545,7 @@ async fn poll(app: AppHandle, mut a: Auth) {
                     }
                 }
             }
+            access::owners(&mut status);
             let requests = status["pairRequests"].take();
             {
                 let mut c = CLIENT.lock().unwrap();
@@ -543,6 +557,31 @@ async fn poll(app: AppHandle, mut a: Auth) {
                     a.session["cert"] = status["cert"].take();
                     a.session["relay"] = status["relay"].take();
                     c.auth = Some(a.clone());
+                }
+                if let Some(active) = status["active"].as_array() {
+                    let stale = c
+                        .active
+                        .keys()
+                        .filter(|id| {
+                            c.snapshot["active"]
+                                .as_array()
+                                .is_some_and(|old| old.iter().any(|v| v == *id))
+                                && !active.iter().any(|v| v == *id)
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    for id in stale {
+                        if c.vibe.contains_key(&id) {
+                            continue;
+                        }
+                        if let Some(f) = c.files.remove(&id) {
+                            f.channel.conn.close(0u32.into(), b"revoked");
+                        }
+                        if let Some(job) = c.active.remove(&id) {
+                            job.abort();
+                        }
+                        c.inbound.remove(&id);
+                    }
                 }
                 c.snapshot = status;
                 c.attempts.retain(|k| tickets.iter().any(|t| &t.id == k));
@@ -564,7 +603,7 @@ async fn poll(app: AppHandle, mut a: Auth) {
             }
             if enabled {
                 let _ = access::poll(&a, requests, &mut pending).await;
-                for item in mappings().unwrap_or_default() {
+                for mut item in mappings().unwrap_or_default() {
                     if !CLIENT.lock().unwrap().snapshot["devices"]
                         .as_array()
                         .is_some_and(|ds| {
@@ -580,6 +619,51 @@ async fn poll(app: AppHandle, mut a: Auth) {
                     if item.credential.starts_with("v2-")
                         && !access::available(&a, &item.target, &item.credential).unwrap_or(false)
                     {
+                        let spec =
+                            inline_service(field(&a.session, "id").unwrap_or_default(), &item)
+                                .ok()
+                                .flatten();
+                        let Some(svc) = spec else { continue };
+                        let Ok((new_id, pwd)) = access::peer(
+                            &a,
+                            &item.target,
+                            &item.kind,
+                            Some((&svc.protocol, svc.port)),
+                        ) else {
+                            continue;
+                        };
+                        let prior = Ticket {
+                            src: field(&a.session, "id").unwrap_or_default().to_owned(),
+                            id: String::new(),
+                            request: item.clone(),
+                            service: None,
+                            token: String::new(),
+                            expires: 0,
+                            owner_secret: None,
+                        };
+                        if !grant(&prior, true)
+                            .ok()
+                            .and_then(|k| saved(&k).ok().flatten())
+                            .is_some()
+                        {
+                            continue;
+                        }
+                        let key = format!(
+                            "rebind-{}-{}-{}-{}",
+                            item.target, item.entry, item.kind, new_id
+                        );
+                        let mut c = CLIENT.lock().unwrap();
+                        if c.retry.get(&key).is_some_and(|n| *n > now()) {
+                            continue;
+                        }
+                        c.retry.insert(key, now() + 45);
+                        drop(c);
+                        item.resume = false;
+                        item.credential = new_id;
+                        let auth = a.clone();
+                        tokio::spawn(async move {
+                            let _ = launch(auth, item, pwd, false).await;
+                        });
                         continue;
                     }
                     let plan = CLIENT.lock().unwrap().snapshot["membership"]["plan"]

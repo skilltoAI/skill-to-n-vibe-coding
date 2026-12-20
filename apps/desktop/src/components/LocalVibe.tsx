@@ -145,7 +145,7 @@ export default function LocalVibe({ zh }: { zh: boolean }) {
 
   return (
     <div className="vibe-panel">
-      <h2>{t("本机Vibe", "Local vibe")}</h2>
+      <h2>{t("本地vibe", "Local vibe")}</h2>
       <p>
         {t(
           "查看这台电脑上的编程工具、订阅和本地模型",

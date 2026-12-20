@@ -167,7 +167,16 @@ impl Host {
         for mut row in rows.drain(..) {
             let id = field(&row, "id")?;
             let (ver, title, stored, hidden) = q.query_row(
-                (g, path, id, scope["issuedAt"].as_i64().unwrap_or(0)),
+                (
+                    g,
+                    path,
+                    id,
+                    if scope["projectWide"] == true {
+                        i64::MAX
+                    } else {
+                        scope["issuedAt"].as_i64().unwrap_or(0)
+                    },
+                ),
                 |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
@@ -183,6 +192,11 @@ impl Host {
             let current = index
                 .as_ref()
                 .and_then(|db| codex::summary(db, path, id).ok());
+            let stored = if scope["projectWide"] == true {
+                current.as_ref().map(|x| x.0).unwrap_or(stored)
+            } else {
+                stored
+            };
             if stored != archived || current.as_ref().is_some_and(|(a, _)| *a != archived) {
                 continue;
             }
@@ -258,7 +272,11 @@ impl Host {
             "INVALID_ARGUMENT"
         );
         let fp = hash(&a.to_string());
-        let request = hash(req);
+        let request = if scope["projectWide"] == true {
+            hash(&format!("{}/{}", scope["recipient"], req))
+        } else {
+            hash(req)
+        };
         {
             let s = self.state.lock().unwrap();
             let previous =
@@ -382,7 +400,9 @@ impl Host {
                 ensure!(!s.db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE g=? AND project=? AND state IN ('queued','running','unknown'))",(g,path),|r|r.get::<_,bool>(0))?,"SESSION_BUSY");
             }
             let ver:i64=s.db.query_row("INSERT INTO managed_projects VALUES(?,?,?,2,?,?) ON CONFLICT(g,path) DO UPDATE SET name=excluded.name,version=version+1,shared=excluded.shared,stamp=excluded.stamp RETURNING version",params![g,path,label,share,now() as i64*1000],|r|r.get(0))?;
-            return Ok(json!({"projectId":a["projectId"],"shared":share,"version":ver.to_string()}));
+            return Ok(
+                json!({"projectId":a["projectId"],"shared":share,"version":ver.to_string()}),
+            );
         }
         ensure!(titles(r), "PERMISSION_DENIED");
         let mut rows = self.sessions(g, p, &r["actions"], path)?;
@@ -493,7 +513,7 @@ impl Host {
         ensure!(!s.revoked.contains(g), "AUTH_CHANGED");
         let tx = s.db.transaction()?;
         tx.execute("INSERT INTO managed_threads(native,version,name,archived) VALUES(?1,?2,?3,?4) ON CONFLICT(native) DO UPDATE SET version=?2,name=COALESCE(?3,name),archived=?4",params![native,version,label,op=="session.archive"])?;
-        if op == "session.restore" {
+        if op == "session.restore" && r["projectWide"] != true {
             tx.execute(
                 "INSERT OR REPLACE INTO restored_threads VALUES(?,?)",
                 (native, now() as i64 * 1000),

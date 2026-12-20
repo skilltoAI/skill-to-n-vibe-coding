@@ -36,6 +36,15 @@ fn page(items: Vec<Value>, more: bool, partial: bool) -> Value {
 }
 
 fn sql_page(db: &Connection, codex: bool, project: Option<&str>, offset: usize) -> Result<Value> {
+    sql_index_page(db, codex, project, offset, false)
+}
+fn sql_index_page(
+    db: &Connection,
+    codex: bool,
+    project: Option<&str>,
+    offset: usize,
+    wide: bool,
+) -> Result<Value> {
     let view = if codex {
         if db
             .prepare("SELECT name,updated_at_ms FROM threads LIMIT 0")
@@ -47,6 +56,11 @@ fn sql_page(db: &Connection, codex: bool, project: Option<&str>, offset: usize) 
         }
     } else {
         "SELECT conversation_id AS id, coalesce(workspace_uris,'') AS folder, cast(round((julianday(last_modified_time)-2440587.5)*86400000) AS integer) AS stamp, title FROM conversation_summaries"
+    };
+    let view = if wide && codex && project.is_some() {
+        view.replace("archived=0 AND ", "")
+    } else {
+        view.to_owned()
     };
     let query = if project.is_some() {
         format!(
@@ -200,6 +214,9 @@ fn claude(root: &Path, project: Option<&str>, offset: usize) -> Result<Value> {
 }
 
 pub(super) fn read(data: &Value) -> Result<Value> {
+    read_scope(data, false)
+}
+pub(super) fn read_scope(data: &Value, wide: bool) -> Result<Value> {
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("home"))?;
     let offset = data["offset"].as_u64().unwrap_or(0) as usize;
     let project = data["project"].as_str();
@@ -224,7 +241,11 @@ pub(super) fn read(data: &Value) -> Result<Value> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(std::time::Duration::from_millis(300))?;
     db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;")?;
-    sql_page(&db, tool == "codex", project, offset)
+    if wide {
+        sql_index_page(&db, tool == "codex", project, offset, true)
+    } else {
+        sql_page(&db, tool == "codex", project, offset)
+    }
 }
 
 #[cfg(test)]
@@ -244,6 +265,15 @@ mod tests {
                 .unwrap();
             }
         }
+        db.execute(
+            "INSERT INTO threads VALUES('archive','/6/repo','test',99,1,NULL)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            sql_index_page(&db, true, Some("/6/repo"), 0, true).unwrap()["items"][0]["id"],
+            "archive"
+        );
         for (key, first, next, left) in [
             (None, "/6/repo", "/1/repo", 2),
             (Some("/6/repo"), "6-7", "6-2", 3),

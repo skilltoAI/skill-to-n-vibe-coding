@@ -58,6 +58,9 @@ fn page(mut rows: Vec<V>, a: &V, sorted: bool) -> Result<V> {
     let next = (end < rows.len()).then(|| end.to_string());
     Ok(json!({"items":rows.into_iter().skip(offset).take(5).collect::<Vec<_>>(),"nextCursor":next}))
 }
+pub fn project_id(grant: &str, tool: &str, path: &str) -> String {
+    opaque(grant, &project_key(tool, path))
+}
 fn project_key(tool: &str, path: &str) -> String {
     if tool == "codex" {
         path.to_owned()
@@ -96,6 +99,7 @@ impl Host {
         db.execute_batch("PRAGMA secure_delete=ON;
             BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,g TEXT,project TEXT,native TEXT,stamp INTEGER,fp TEXT,state TEXT);
+            CREATE TABLE IF NOT EXISTS task_actor(task TEXT PRIMARY KEY,actor TEXT);
             CREATE INDEX IF NOT EXISTS by_scope ON tasks(g,project,native);
             CREATE TABLE IF NOT EXISTS native_images(task TEXT PRIMARY KEY,aid TEXT,content BLOB);
             CREATE TABLE IF NOT EXISTS events(task TEXT,seq INTEGER,body TEXT,PRIMARY KEY(task,seq));
@@ -180,6 +184,18 @@ impl Host {
             let _ = Self::transition(&mut s, &id, "unknown", None);
         }
     }
+    pub fn disconnect(&self, g: &str, peer: &str) -> Result<()> {
+        let mut s = self.state.lock().unwrap();
+        let ids=s.db.prepare("SELECT id FROM tasks JOIN task_actor ON task=id WHERE g=? AND actor=? AND state IN ('queued','running')")?.query_map(params![g,peer],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in ids {
+            s.reviews.remove(&id);
+            if let Some(job) = s.jobs.remove(&id) {
+                job.abort();
+            }
+            Self::transition(&mut s, &id, "unknown", None)?;
+        }
+        Ok(())
+    }
     pub fn revoke(&self, g: &str) -> Result<()> {
         let mut s = self.state.lock().unwrap();
         s.revoked.insert(g.into());
@@ -194,6 +210,7 @@ impl Host {
                 job.abort();
             }
             s.db.execute("DELETE FROM native_images WHERE task=?", [&id])?;
+            s.db.execute("DELETE FROM task_actor WHERE task=?", [&id])?;
             s.db.execute("DELETE FROM events WHERE task=?", [&id])?;
         }
         s.db.execute("DELETE FROM tasks WHERE g=?", [g])?;
@@ -442,7 +459,11 @@ impl Host {
             request.len() <= 128 && prompt.len() <= 32768,
             "INVALID_ARGUMENT"
         );
-        let id = opaque(g, request);
+        let id = if scope["projectWide"] == true {
+            opaque(g, &format!("{recipient}/{request}"))
+        } else {
+            opaque(g, request)
+        };
         let cwd = PathBuf::from(field(p, "path")?);
         ensure!(cwd.is_absolute() && cwd.is_dir(), "UNSUPPORTED");
         let kind = if image { "codex-image" } else { tool }.to_owned();
@@ -464,6 +485,10 @@ impl Host {
                 tx.execute(
                     "INSERT INTO tasks VALUES(?,?,?,?,?,?,'queued')",
                     params![id, g, project, native, now() as i64 * 1000, fp],
+                )?;
+                tx.execute(
+                    "INSERT INTO task_actor VALUES(?,?)",
+                    params![id, recipient.as_str().unwrap_or_default()],
                 )?;
                 Self::record(&tx, &id, json!({"type":"state","state":"queued"}))?;
                 tx.commit()?;

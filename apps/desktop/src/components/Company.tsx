@@ -59,6 +59,7 @@ type Session = Saved & {
 };
 type State = {
   policy?: number;
+  ownerPolicy?:number;
   vibeVersion?: number;
   vibeApprovals?: Review[];
   vibeIsolation?: { id: string; code: string };
@@ -129,7 +130,7 @@ const cnMenus = [
   "共享本机",
   "最近连接",
   "AI 授权",
-  "本机Vibe",
+  "本地vibe",
 ];
 const cnKinds: Record<string, string> = {
   desktop: "远程桌面",
@@ -275,7 +276,7 @@ export function Company() {
   const relay = route === "relay";
   const catalog = useCatalog(
     s?.id ?? "",
-    page === 0 && !!s?.signed && !!((s?.policy ?? 0) & 4096),
+    page === 0 && !!s?.signed && !!((s?.ownerPolicy ?? s?.policy ?? 0) & 4096),
     JSON.stringify(s?.vibePairs ?? []),
   );
   const active =
@@ -320,7 +321,7 @@ export function Company() {
     if (!selection && !once && pwd) {
       const grant = await call<Grant>("access.pair", { target, password: pwd });
       password("");
-      if (grant.caps?.includes("vibe")) {
+      if (grant.caps?.includes("vibe") && !grant.caps.includes(selected.kind)) {
         closePanel();
         return;
       }

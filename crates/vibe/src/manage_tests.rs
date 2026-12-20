@@ -196,3 +196,64 @@ fn links_are_never_accepted() -> Result<()> {
     assert!(canonical_dir(alias.to_str().unwrap()).is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn project_wide_two_holders_share_sessions_not_request_ids() -> Result<()> {
+    let d = TempDir::new()?;
+    let mut a = scope(&d, "shared");
+    a["projectWide"] = json!(true);
+    let h = host()?;
+    let mut b = a.clone();
+    b["recipient"] = json!("111111111");
+    let target = request(&a, "project.update");
+    let mut rename = target.clone();
+    rename["name"] = json!("First");
+    h.handle(&a, "manage", &rename).await?;
+    rename["name"] = json!("Second");
+    rename["expectedVersion"] = json!("2");
+    h.handle(&b, "manage", &rename).await?;
+    assert_eq!(
+        h.handle(&a, "projects", &target).await?["items"][0]["name"],
+        "Second"
+    );
+    let path = field(&a["projects"][0], "path")?;
+    {
+        let s = h.state.lock().unwrap();
+        for i in 0..6 {
+            s.db.execute(
+                "INSERT INTO tasks VALUES(?, 'shared', ?, ?, ?, 'fp', 'running')",
+                params![format!("task-{i}"), path, format!("native-{i}"), i],
+            )?;
+            s.db.execute(
+                "INSERT INTO task_actor VALUES(?,?)",
+                params![
+                    format!("task-{i}"),
+                    if i % 2 == 0 { "987654321" } else { "111111111" }
+                ],
+            )?;
+        }
+    }
+    let first = h.handle(&b, "sessions", &target).await?;
+    assert_eq!(list(&first["items"]).len(), 5);
+    let mut next = target.clone();
+    next["cursor"] = first["nextCursor"].clone();
+    assert_eq!(
+        list(&h.handle(&a, "sessions", &next).await?["items"]).len(),
+        2
+    );
+    h.disconnect("shared", "987654321")?;
+    {
+        let s = h.state.lock().unwrap();
+        assert_eq!(
+            s.db.query_row(
+                "SELECT count(*) FROM tasks WHERE state='running'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            3
+        );
+    }
+    next["projectId"] = json!("other");
+    fail(&h, &b, "sessions", &next, "PERMISSION_DENIED").await;
+    Ok(())
+}

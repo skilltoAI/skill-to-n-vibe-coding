@@ -106,6 +106,8 @@ pub struct Service {
 }
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Ticket {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_secret: Option<String>,
     pub id: String,
     pub src: String,
     pub request: Request,

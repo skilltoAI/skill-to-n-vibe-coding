@@ -1,5 +1,10 @@
 # Happy / skillto-n-vibe · Codex 管理接口
 
+## 2.4.0 覆盖规则
+
+当前组合口令仅选择工具、模型与项目。项目内全部会话随索引更新，支持的管理操作由 capabilities 返回。恢复后按项目规则可见。独立实验室的显式文件夹登记接口保留，组合口令不授予任意目录创建或注册。 下文不一致的授权约束仅适用于旧版。
+
+
 2026-12-20 联调契约。保留 [V1 九项工具](vibe-contract.md)，只在 happy profile 新增 `snv_vibe_manage`。沿用 structuredContent 的 ok、data、error。遇到旧客户端、缺少工具或 UNSUPPORTED 时保留 V1 浏览与聊天，隐藏管理写操作。不能通过普通终端、MCP 转发原始 RPC 或模型推理来替代管理操作。
 
 ## 请求

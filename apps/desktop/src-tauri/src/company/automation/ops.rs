@@ -158,7 +158,12 @@ async fn connect_peer(x: &Ctx, a: &V) -> Result<V> {
     };
     let (slot, pwd) = match access::peer(&auth, d, k, spec) {
         Ok(pair) => pair,
-        Err(_) if a["serviceId"].is_string() && a["servicePort"].is_null() && svc.is_some() => {
+        Err(_)
+            if CLIENT.lock().unwrap().snapshot["pairVersion"] != 3
+                && a["serviceId"].is_string()
+                && a["servicePort"].is_null()
+                && svc.is_some() =>
+        {
             let raw = saved(&peer_key(&auth, d, k)?)?.context("PASSWORD_REQUIRED")?;
             serde_json::from_str(&raw)?
         }
