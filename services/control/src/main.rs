@@ -276,6 +276,20 @@ impl Db {
         let dev = field(v, "name")?;
         let tx = self.sql.transaction()?;
         membership::register(&tx, sub, name)?;
+        // Upgrade only when the signed legacy key belongs to a different subject.
+        // Never switch identities on a policy denial or a failed challenge.
+        let use_account = v.get("account_identity").is_some() && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE public_key=? AND sub<>?)",
+            (key, sub), |row| row.get::<_, bool>(0)
+        )?;
+        let key = if use_account {
+            let proof = &v["account_identity"];
+            let candidate = field(proof, "key")?;
+            verify(candidate, challenge, field(proof, "signature")?)?;
+            candidate
+        } else {
+            key
+        };
         let id = match tx
             .query_row(
                 "SELECT id,sub FROM devices WHERE public_key=?",
@@ -324,7 +338,11 @@ impl Db {
                 expires,
             },
         );
-        Ok(json!({"id":id,"token":token,"expires":expires,"relay":self.addr,"cert":self.cert}))
+        let mut session = json!({"id":id,"token":token,"expires":expires,"relay":self.addr,"cert":self.cert});
+        if use_account {
+            session["used_account_identity"] = json!(true);
+        }
+        Ok(session)
     }
     fn admin(&mut self, op: &str, v: &V) -> Result<V> {
         let c = &self.sql;

@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use network::{
     DIRECT, LOGIN,
-    login::{post, signin},
+    login::{post, signin_with_identity},
     nonce,
 };
 use serde_json::{Value, json};
@@ -24,11 +24,25 @@ async fn login_with_save(
     key: u8,
     save_session: impl FnOnce(&Value) -> Result<()>,
 ) -> Result<Value> {
+    account_login(base, issuer, "test-subject", key, save_session).await
+}
+
+async fn account_login(
+    base: &str,
+    issuer: &str,
+    account: &str,
+    key: u8,
+    save_session: impl FnOnce(&Value) -> Result<()>,
+) -> Result<Value> {
     let mut browser = None;
     let result = tokio::time::timeout(
         Duration::from_secs(10),
-        signin(base, issuer, "test laptop", [key; 32], |url| {
-            let url = url.to_owned();
+        signin_with_identity(base, issuer, "test laptop", |subject| {
+            assert_eq!(subject, account);
+            Ok(([key; 32], (account == "migrating" || account == "test-subject").then_some([8; 32])))
+        }, |url| {
+            assert!(reqwest::Url::parse(url)?.query_pairs().any(|(k, v)| k == "prompt" && v == "login"));
+            let url = format!("{url}&test_account={account}");
             browser = Some(tokio::spawn(async move {
                 let response = reqwest::get(url).await?;
                 let status = response.status();
@@ -167,5 +181,18 @@ async fn desktop_sso_and_automatic_registration() -> Result<()> {
     );
     let data = post(&base, "admin-overview", &admin, &json!({})).await?;
     assert_eq!(data["devices"].as_array().unwrap().len(), 2);
+    let migrated = account_login(&base, issuer, "migrating", 1, |_| Ok(())).await?;
+    assert_eq!(migrated["used_account_identity"], true);
+    assert_ne!(migrated["id"], device["id"]);
+    let again = account_login(&base, issuer, "migrating", 8, |_| Ok(())).await?;
+    assert_eq!(again["id"], migrated["id"]);
+    assert!(again["used_account_identity"].is_null());
+    let other = account_login(&base, issuer, "other", 4, |_| Ok(())).await?;
+    assert_ne!(other["id"], device["id"]);
+    post(&base, "logout", other["token"].as_str().unwrap(), &json!({})).await?;
+    assert!(post(&base, "status", other["token"].as_str().unwrap(), &json!({})).await.is_err());
+    let restored = account_login(&base, issuer, "other", 4, |_| Ok(())).await?;
+    assert_eq!(restored["id"], other["id"]);
+    assert!(account_login(&base, issuer, "third", 4, |_| Ok(())).await.unwrap_err().to_string().contains("绑定其他账号"));
     Ok(())
 }

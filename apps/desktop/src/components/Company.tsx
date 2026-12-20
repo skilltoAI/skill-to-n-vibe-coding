@@ -260,6 +260,25 @@ export function Company() {
       wait(false);
     }
   }
+  async function signIn() {
+    await call("login", { base });
+    localStorage.setItem("snv.base", base);
+    set(await call<State>("status"));
+  }
+  async function signOut() {
+    await call("logout");
+    set(await call<State>("status"));
+    tab(0);
+    showOffer(undefined);
+    show("");
+    password("");
+    choose("");
+    files("");
+    list([]);
+    cd(".");
+    pick("");
+    one(false);
+  }
   const historyKey = "nv.recent." + s?.id;
   const recent = (): string[] => {
     try {
@@ -588,18 +607,7 @@ export function Company() {
             </strong>
           </div>
           {s?.signed && (
-            <button
-              className="nav-item"
-              onClick={() =>
-                void act(async () => {
-                  await call("logout");
-                  tab(0);
-                  showOffer(undefined);
-                  show("");
-                  password("");
-                })
-              }
-            >
+            <button className="nav-item" disabled={busy} onClick={() => void act(signOut)}>
               <IconLogOut />
               {zh ? "退出登录" : "Sign out"}
             </button>
@@ -721,20 +729,14 @@ export function Company() {
             <h3>skillto-n-vibe</h3>
             <p>
               {zh
-                ? "此设备可保持登录 210 天。"
-                : "Stay signed in on this device for up to 210 days."}
+                ? "每个账号有独立的设备 ID，可保持登录 210 天。"
+                : "Each account has its own device ID and stays signed in for up to 210 days."}
             </p>
             <div className="nvrow">
               <button
                 disabled={busy || !base.startsWith("https://")}
                 className="primary"
-                onClick={() =>
-                  void act(async () => {
-                    await call("login", { base });
-                    localStorage.setItem("snv.base", base);
-                    set(await call<State>("status"));
-                  })
-                }
+                onClick={() => void act(signIn)}
               >
                 {busy
                   ? zh

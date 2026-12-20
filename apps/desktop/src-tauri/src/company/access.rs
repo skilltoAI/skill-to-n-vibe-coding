@@ -48,7 +48,7 @@ fn erase_record(a: &Auth, d: &str, g: &V) -> Result<()> {
             params![owner(a)?, id],
         )?;
         if let Some(slot) = g["legacy"].as_str() {
-            erase(&slot_key(slot)?)?
+            erase(&slot_key(a, slot)?)?
         }
     }
     tx.execute(
@@ -73,12 +73,13 @@ pub(super) fn init(a: &Auth) -> Result<()> {
         }
         c.pragma_update(None, "user_version", 3)?;
     }
+    if scoped(a) { return Ok(()); }
     let old = records(a, "")?;
     for slot in SLOTS {
         if old.iter().any(|g| g["legacy"] == slot) {
             continue;
         }
-        if let Some(pass) = saved(&slot_key(slot)?)? {
+        if let Some(pass) = saved(&slot_key(a, slot)?)? {
             let caps = CAPS
                 .into_iter()
                 .filter(|k| credential_allows(slot, if *k == "mapping" { "forward" } else { k }))
@@ -517,10 +518,10 @@ pub(super) async fn dispatch(op: &str, v: V) -> Result<Value> {
                     erase(&key)?
                 }
             }
-            for r in mappings()? {
+            for r in mappings(&a)? {
                 if r.target == d && (op == "remove" || v["id"].is_null() || v["id"] == r.credential)
                 {
-                    remember(&r, true)?
+                    remember(&a, &r, true)?
                 }
             }
         }
