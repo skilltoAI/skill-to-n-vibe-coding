@@ -7,11 +7,11 @@ const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 20
 const encode = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const client = "skillto-n-vibe";
 const callback = "http://127.0.0.1:38179/oidc/callback";
-const codes = new Map(), issued = new Set();
+const codes = new Map(), issued = new Map();
 let issuer;
-function token(typ, nonce) {
+function token(typ, sub, nonce) {
   const body = encode({alg:"RS256",kid:"isolated"}) + "." + encode({
-    typ, nonce, iss:issuer, sub:"test-subject", aud:client, exp:Math.floor(Date.now()/1000)+180
+    typ, nonce, iss:issuer, sub, aud:client, exp:Math.floor(Date.now()/1000)+180
   });
   return body + "." + sign("RSA-SHA256", Buffer.from(body), privateKey).toString("base64url");
 }
@@ -49,15 +49,16 @@ const server = createServer(async (req, res) => {
       assert.equal(form.get("grant_type"),"authorization_code");
       assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"),
         grant.get("code_challenge"));
-      const access_token = token("access_token");
-      issued.add("Bearer "+access_token);
-      return send({access_token,id_token:token("id_token",grant.get("nonce"))});
+      const sub = grant.get("test_account") || "test-subject";
+      const access_token = token("access_token", sub);
+      issued.set("Bearer "+access_token, sub);
+      return send({access_token,id_token:token("id_token",sub,grant.get("nonce"))});
     }
     case "/oauth2/jwks":
       return send({keys:[{...publicKey.export({format:"jwk"}),kid:"isolated"}]});
     case "/oauth2/userinfo":
       assert.ok(issued.has(req.headers.authorization));
-      return send({sub:"test-subject",username:"Integration"});
+      return send({sub:issued.get(req.headers.authorization),username:"Integration"});
     default:
       res.writeHead(404); res.end();
   }

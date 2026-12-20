@@ -87,7 +87,16 @@ fn erase(k: &str) -> Result<()> {
     }
 }
 const SLOTS: [&str; 4] = ["", "desk", "map", "both"];
-fn slot_key(slot: &str) -> Result<String> {
+fn account_scope(base: &str, issuer: &str, sub: &str) -> String {
+    hash(&json!([base, issuer, sub]).to_string())
+}
+
+fn scoped(a: &Auth) -> bool {
+    a.session["accountScoped"] == true
+}
+
+fn slot_key(a: &Auth, slot: &str) -> Result<String> {
+    ensure!(!scoped(a), "当前账号不使用旧版口令");
     ensure!(SLOTS.contains(&slot), "未知口令类型");
     Ok(if slot.is_empty() {
         "pass".into()
@@ -132,19 +141,25 @@ fn secret(k: &str) -> Result<String> {
 fn root() -> Result<std::path::PathBuf> {
     Ok(dirs::home_dir().context("home")?.join("skillto-n-vibe"))
 }
-fn mappings() -> Result<Vec<Request>> {
-    let path = config::path()
-        .context("config")?
-        .with_file_name("mappings.json");
+fn mapping_path(a: &Auth) -> Result<std::path::PathBuf> {
+    let name = if scoped(a) {
+        format!("mappings-{}.json", hash(&json!([a.base, field(&a.session, "id")?]).to_string()))
+    } else {
+        "mappings.json".into()
+    };
+    Ok(config::path().context("config")?.with_file_name(name))
+}
+fn mappings(a: &Auth) -> Result<Vec<Request>> {
+    let path = mapping_path(a)?;
     if !path.exists() {
         return Ok(vec![]);
     }
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
 }
 static SAVE: Mutex<()> = Mutex::new(());
-fn remember(r: &Request, remove: bool) -> Result<()> {
+fn remember(a: &Auth, r: &Request, remove: bool) -> Result<()> {
     let _guard = SAVE.lock().unwrap();
-    let mut items = mappings()?;
+    let mut items = mappings(a)?;
     items.retain(|s| {
         !(r.service == s.service && s.target == r.target && s.entry == r.entry && s.kind == r.kind)
     });
@@ -153,9 +168,7 @@ fn remember(r: &Request, remove: bool) -> Result<()> {
         item.resume = true;
         items.push(item);
     }
-    let p = config::path()
-        .context("config")?
-        .with_file_name("mappings.json");
+    let p = mapping_path(a)?;
     std::fs::write(&p, serde_json::to_vec(&items)?)?;
     Ok(())
 }
@@ -216,7 +229,7 @@ async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
         } else if t.request.resume {
             if checked.is_none() {
                 ensure!(
-                    saved(&slot_key(&t.request.credential)?)?.is_some(),
+                    saved(&slot_key(&a, &t.request.credential)?)?.is_some(),
                     "原口令已撤销"
                 );
             }
@@ -229,7 +242,7 @@ async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
             if let Some(p) = checked {
                 p
             } else {
-                saved(&slot_key(&t.request.credential)?)?.context("未设置该权限的口令")?
+                saved(&slot_key(&a, &t.request.credential)?)?.context("未设置该权限的口令")?
             }
         };
         c.failed += 1;
@@ -348,7 +361,7 @@ async fn launch(a: Auth, r: Request, pwd: String, quick: bool) -> Result<V> {
                 if !ready {
                     let _ = a.call("stop", &json!({"id":id})).await;
                     if original.remember && !original.resume {
-                        remember(&original, true)?;
+                        remember(&a, &original, true)?;
                     }
                     bail!(
                         "对端未确认映射就绪，请检查端口占用、口令和服务 / Peer did not confirm mapping"
@@ -441,7 +454,7 @@ async fn attach(t: Ticket, ch: Channel, generation: u64, host: Option<AppHandle>
     if t.request.remember && !t.request.resume {
         store(&grant(&t, out)?, &ch.grant)?;
         if out {
-            remember(&t.request, false)?;
+            remember(c.auth.as_ref().context("请先登录")?, &t.request, false)?;
         }
     }
     let term = kind == "terminal";
@@ -603,7 +616,7 @@ async fn poll(app: AppHandle, mut a: Auth) {
             }
             if enabled {
                 let _ = access::poll(&a, requests, &mut pending).await;
-                for mut item in mappings().unwrap_or_default() {
+                for mut item in mappings(&a).unwrap_or_default() {
                     if !CLIENT.lock().unwrap().snapshot["devices"]
                         .as_array()
                         .is_some_and(|ds| {
@@ -814,10 +827,17 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
             s["error"] = json!(c.error);
             s["connecting"] = json!(c.auth.is_some() && c.snapshot.is_null());
             let mut slots = Vec::new();
-            for slot in SLOTS {
-                if saved(&slot_key(slot)?)?.is_some() {
-                    slots.push(slot)
+            if let Some(a) = &c.auth {
+                s["saved"] = json!(mappings(a)?);
+                if !scoped(a) {
+                    for slot in SLOTS {
+                        if saved(&slot_key(a, slot)?)?.is_some() {
+                            slots.push(slot)
+                        }
+                    }
                 }
+            } else {
+                s["saved"] = json!([]);
             }
             s["slots"] = json!(slots);
             if c.auth.is_some() {
@@ -828,7 +848,6 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
                 access::summary(a, &mut s)?;
             }
             s["root"] = json!(root()?);
-            s["saved"] = json!(mappings()?);
             s["tempActive"] = json!(c.temporary.as_ref().is_some_and(|(_, exp)| *exp > now()));
             s["local"] = json!(c.active.keys().collect::<Vec<_>>());
             Ok(s)
@@ -836,27 +855,53 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
         "login" => {
             let base = field(&data, "base")?.trim_end_matches('/').to_string();
             let issuer = option_env!("SNV_ISSUER").unwrap_or("https://www.skillto.ai");
-            let key = secret("identity")?;
-            let mut bytes = [0u8; 32];
-            ensure!(key.len() == 64);
-            for (i, b) in bytes.iter_mut().enumerate() {
-                *b = u8::from_str_radix(&key[i * 2..i * 2 + 2], 16)?;
-            }
-            let session = login::signin(
+            static SIGNIN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+            let _guard = SIGNIN.try_lock().context("已有登录正在进行")?;
+            ensure!(CLIENT.lock().unwrap().auth.is_none(), "请先退出当前账号");
+            let separate = data["separate"] == true;
+            let selected = std::sync::OnceLock::new();
+            let mut session = login::signin_with_identity(
                 &base,
                 issuer,
                 &crate::sysinfo::host_identity().0,
-                bytes,
+                |sub| {
+                    let scope = account_scope(&base, issuer, sub);
+                    let slot = format!("identity-{scope}");
+                    let owner = saved("identity-owner")?;
+                    // Older builds only stored one key and no subject. Never
+                    // infer its owner from a failed registration.
+                    let (key, legacy) = if owner.as_deref() == Some(&scope) {
+                        (saved("identity")?.context("原设备密钥不可用")?, true)
+                    } else if let Some(key) = saved(&slot)? {
+                        (key, false)
+                    } else if !separate && owner.is_none() && let Some(key) = saved("identity")? {
+                        (key, true)
+                    } else {
+                        (secret(&slot)?, false)
+                    };
+                    ensure!(key.len() == 64 && key.is_ascii(), "设备密钥格式无效");
+                    let mut bytes = [0u8; 32];
+                    for (i, b) in bytes.iter_mut().enumerate() {
+                        *b = u8::from_str_radix(&key[i * 2..i * 2 + 2], 16)?;
+                    }
+                    ensure!(selected.set((scope, legacy, owner.is_none())).is_ok());
+                    Ok(bytes)
+                },
                 |url| Ok(open::that(url)?),
                 |session| {
+                    let (scope, legacy, migrate) = selected.get().context("未选择设备身份")?;
+                    if *legacy && *migrate {
+                        store("identity-owner", scope)?;
+                    }
                     store("login", &json!({
                         "base": base, "token": session["token"], "id": session["id"],
-                        "expires": session["expires"]
+                        "accountScoped": !*legacy, "expires": session["expires"]
                     }).to_string())
                     .context("设备已通过验证，但无法保存登录会话。请检查系统钥匙串或凭据管理器后重试。")
                 },
             )
             .await?;
+            session["accountScoped"] = json!(!selected.get().context("未选择设备身份")?.1);
             let a = Auth { base, session };
             CLIENT.lock().unwrap().auth = Some(a.clone());
             tokio::spawn(poll(app, a));
@@ -966,7 +1011,7 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
             launch(a, r, pwd, quick).await
         }
         "forget" => {
-            remember(&serde_json::from_value(data)?, true)?;
+            remember(&auth()?, &serde_json::from_value(data)?, true)?;
             Ok(json!({}))
         }
         "file" => {
@@ -988,6 +1033,9 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
         }
         "logout" => {
             let a = auth()?;
+            if data["switchAccount"] == true {
+                a.call("logout", &json!({})).await.context("原账号退出未确认，暂不能切换账号")?;
+            }
             close_all();
             erase("login")?;
             {
@@ -998,7 +1046,11 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
                     ..Default::default()
                 };
             }
-            a.call("logout", &data).await
+            if data["switchAccount"] == true {
+                Ok(json!({}))
+            } else {
+                a.call("logout", &data).await
+            }
         }
         "publish" | "unpublish" | "stop" => auth()?.call(op, &data).await,
         _ => bail!("不支持的操作"),

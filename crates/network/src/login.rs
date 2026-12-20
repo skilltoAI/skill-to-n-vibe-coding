@@ -132,6 +132,17 @@ pub async fn signin(
     open: impl FnOnce(&str) -> Result<()>,
     save_session: impl FnOnce(&V) -> Result<()>,
 ) -> Result<V> {
+    signin_with_identity(base, issuer, name, |_| Ok(key), open, save_session).await
+}
+
+pub async fn signin_with_identity(
+    base: &str,
+    issuer: &str,
+    name: &str,
+    identity: impl FnOnce(&str) -> Result<[u8; 32]>,
+    open: impl FnOnce(&str) -> Result<()>,
+    save_session: impl FnOnce(&V) -> Result<()>,
+) -> Result<V> {
     use ed25519_dalek::{Signer, SigningKey};
     ensure!(issuer.starts_with("https://") || issuer.starts_with("http://127.0.0.1:"));
     let http = client()?;
@@ -154,6 +165,7 @@ pub async fn signin(
         ("redirect_uri", CALLBACK),
         ("response_type", "code"),
         ("scope", "openid profile"),
+        ("prompt", "login"),
         ("state", &state),
         ("nonce", n),
         ("code_challenge", &digest),
@@ -192,7 +204,10 @@ pub async fn signin(
         .json()
         .await?;
         let id = strval(&tok, "id_token")?;
-        verify_token(id, issuer, &jwks, Some(n)).context("无法验证官网返回的登录授权。")?;
+        let claims = verify_token(id, issuer, &jwks, Some(n)).context("无法验证官网返回的登录授权。")?;
+        let sub = strval(&claims, "sub")?;
+        ensure!(!sub.is_empty(), "missing account identity");
+        let key = identity(sub)?;
         let sk = SigningKey::from_bytes(&key);
         let session = post(
             base,
