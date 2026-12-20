@@ -858,7 +858,6 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
             static SIGNIN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
             let _guard = SIGNIN.try_lock().context("已有登录正在进行")?;
             ensure!(CLIENT.lock().unwrap().auth.is_none(), "请先退出当前账号");
-            let separate = data["separate"] == true;
             let selected = std::sync::OnceLock::new();
             let mut session = login::signin_with_identity(
                 &base,
@@ -870,38 +869,51 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
                     let owner = saved("identity-owner")?;
                     // Older builds only stored one key and no subject. Never
                     // infer its owner from a failed registration.
+                    let mut alternative = None;
                     let (key, legacy) = if owner.as_deref() == Some(&scope) {
                         (saved("identity")?.context("原设备密钥不可用")?, true)
                     } else if let Some(key) = saved(&slot)? {
                         (key, false)
-                    } else if !separate && owner.is_none() && let Some(key) = saved("identity")? {
+                    } else if owner.is_none() && let Some(key) = saved("identity")? {
+                        // Keep the candidate stable across interrupted registrations.
+                        alternative = Some(secret(&format!("pending-{scope}"))?);
                         (key, true)
                     } else {
-                        (secret(&slot)?, false)
+                        let key = match saved(&format!("pending-{scope}"))? {
+                            Some(key) => { store(&slot, &key)?; key }
+                            None => secret(&slot)?,
+                        };
+                        (key, false)
                     };
-                    ensure!(key.len() == 64 && key.is_ascii(), "设备密钥格式无效");
-                    let mut bytes = [0u8; 32];
-                    for (i, b) in bytes.iter_mut().enumerate() {
-                        *b = u8::from_str_radix(&key[i * 2..i * 2 + 2], 16)?;
-                    }
-                    ensure!(selected.set((scope, legacy, owner.is_none())).is_ok());
-                    Ok(bytes)
+                    let decode = |key: &str| -> Result<[u8; 32]> {
+                        ensure!(key.len() == 64 && key.is_ascii(), "设备密钥格式无效");
+                        let mut bytes = [0u8; 32];
+                        for (i, b) in bytes.iter_mut().enumerate() {
+                            *b = u8::from_str_radix(&key[i * 2..i * 2 + 2], 16)?;
+                        }
+                        Ok(bytes)
+                    };
+                    let keys = (decode(&key)?, alternative.as_deref().map(decode).transpose()?);
+                    ensure!(selected.set((scope, legacy, alternative)).is_ok());
+                    Ok(keys)
                 },
                 |url| Ok(open::that(url)?),
                 |session| {
-                    let (scope, legacy, migrate) = selected.get().context("未选择设备身份")?;
-                    if *legacy && *migrate {
+                    let (scope, legacy, alternative) = selected.get().context("未选择设备身份")?;
+                    if session["used_account_identity"] == true {
+                        store(&format!("identity-{scope}"), alternative.as_deref().context("缺少账号密钥")?)?;
+                    } else if alternative.is_some() {
                         store("identity-owner", scope)?;
                     }
                     store("login", &json!({
                         "base": base, "token": session["token"], "id": session["id"],
-                        "accountScoped": !*legacy, "expires": session["expires"]
+                        "accountScoped": !*legacy || session["used_account_identity"] == true, "expires": session["expires"]
                     }).to_string())
                     .context("设备已通过验证，但无法保存登录会话。请检查系统钥匙串或凭据管理器后重试。")
                 },
             )
             .await?;
-            session["accountScoped"] = json!(!selected.get().context("未选择设备身份")?.1);
+            session["accountScoped"] = json!(session["used_account_identity"] == true || !selected.get().context("未选择设备身份")?.1);
             let a = Auth { base, session };
             CLIENT.lock().unwrap().auth = Some(a.clone());
             tokio::spawn(poll(app, a));
@@ -1033,8 +1045,10 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
         }
         "logout" => {
             let a = auth()?;
-            if data["switchAccount"] == true {
-                a.call("logout", &json!({})).await.context("原账号退出未确认，暂不能切换账号")?;
+            if let Err(error) = a.call("logout", &json!({})).await {
+                if !login::expired(&error) {
+                    return Err(error.context("服务端未确认退出，请检查网络后重试"));
+                }
             }
             close_all();
             erase("login")?;
@@ -1046,11 +1060,7 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
                     ..Default::default()
                 };
             }
-            if data["switchAccount"] == true {
-                Ok(json!({}))
-            } else {
-                a.call("logout", &data).await
-            }
+            Ok(json!({}))
         }
         "publish" | "unpublish" | "stop" => auth()?.call(op, &data).await,
         _ => bail!("不支持的操作"),

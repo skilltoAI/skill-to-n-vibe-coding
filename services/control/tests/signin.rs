@@ -39,7 +39,7 @@ async fn account_login(
         Duration::from_secs(10),
         signin_with_identity(base, issuer, "test laptop", |subject| {
             assert_eq!(subject, account);
-            Ok([key; 32])
+            Ok(([key; 32], (account == "migrating" || account == "test-subject").then_some([8; 32])))
         }, |url| {
             assert!(reqwest::Url::parse(url)?.query_pairs().any(|(k, v)| k == "prompt" && v == "login"));
             let url = format!("{url}&test_account={account}");
@@ -181,6 +181,12 @@ async fn desktop_sso_and_automatic_registration() -> Result<()> {
     );
     let data = post(&base, "admin-overview", &admin, &json!({})).await?;
     assert_eq!(data["devices"].as_array().unwrap().len(), 2);
+    let migrated = account_login(&base, issuer, "migrating", 1, |_| Ok(())).await?;
+    assert_eq!(migrated["used_account_identity"], true);
+    assert_ne!(migrated["id"], device["id"]);
+    let again = account_login(&base, issuer, "migrating", 8, |_| Ok(())).await?;
+    assert_eq!(again["id"], migrated["id"]);
+    assert!(again["used_account_identity"].is_null());
     let other = account_login(&base, issuer, "other", 4, |_| Ok(())).await?;
     assert_ne!(other["id"], device["id"]);
     post(&base, "logout", other["token"].as_str().unwrap(), &json!({})).await?;

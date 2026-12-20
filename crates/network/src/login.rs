@@ -132,14 +132,14 @@ pub async fn signin(
     open: impl FnOnce(&str) -> Result<()>,
     save_session: impl FnOnce(&V) -> Result<()>,
 ) -> Result<V> {
-    signin_with_identity(base, issuer, name, |_| Ok(key), open, save_session).await
+    signin_with_identity(base, issuer, name, |_| Ok((key, None)), open, save_session).await
 }
 
 pub async fn signin_with_identity(
     base: &str,
     issuer: &str,
     name: &str,
-    identity: impl FnOnce(&str) -> Result<[u8; 32]>,
+    identity: impl FnOnce(&str) -> Result<([u8; 32], Option<[u8; 32]>)>,
     open: impl FnOnce(&str) -> Result<()>,
     save_session: impl FnOnce(&V) -> Result<()>,
 ) -> Result<V> {
@@ -207,19 +207,23 @@ pub async fn signin_with_identity(
         let claims = verify_token(id, issuer, &jwks, Some(n)).context("无法验证官网返回的登录授权。")?;
         let sub = strval(&claims, "sub")?;
         ensure!(!sub.is_empty(), "missing account identity");
-        let key = identity(sub)?;
-        let sk = SigningKey::from_bytes(&key);
-        let session = post(
-            base,
-            "login",
-            strval(&tok, "access_token")?,
-            &json!({
-                "id_token": id, "name": name, "challenge": n,
+        let (key, alternative) = identity(sub)?;
+        let proof = |bytes: &[u8; 32]| {
+            let sk = SigningKey::from_bytes(bytes);
+            json!({
                 "signature": hex::encode(sk.sign(n.as_bytes()).to_bytes()),
                 "key": hex::encode(sk.verifying_key().as_bytes())
-            }),
-        )
-        .await?;
+            })
+        };
+        let mut request = proof(&key);
+        request["id_token"] = json!(id);
+        request["name"] = json!(name);
+        request["challenge"] = json!(n);
+        if let Some(bytes) = alternative {
+            request["account_identity"] = proof(&bytes);
+        }
+        let session = post(base, "login", strval(&tok, "access_token")?, &request).await?;
+        ensure!(session["used_account_identity"] != true || alternative.is_some());
         save_session(&session)?;
         Ok(session)
     }

@@ -260,13 +260,13 @@ export function Company() {
       wait(false);
     }
   }
-  async function signIn(separate: boolean) {
-    await call("login", { base, separate });
+  async function signIn() {
+    await call("login", { base });
     localStorage.setItem("snv.base", base);
     set(await call<State>("status"));
   }
-  async function signOut(switchAccount: boolean) {
-    await call("logout", { switchAccount });
+  async function signOut() {
+    await call("logout");
     set(await call<State>("status"));
     tab(0);
     showOffer(undefined);
@@ -278,7 +278,6 @@ export function Company() {
     cd(".");
     pick("");
     one(false);
-    if (switchAccount) await signIn(false);
   }
   const historyKey = "nv.recent." + s?.id;
   const recent = (): string[] => {
@@ -608,15 +607,10 @@ export function Company() {
             </strong>
           </div>
           {s?.signed && (
-            <>
-              <button className="nav-item" disabled={busy} onClick={() => void act(() => signOut(true))}>
-                {zh ? "切换账号" : "Switch account"}
-              </button>
-              <button className="nav-item" disabled={busy} onClick={() => void act(() => signOut(false))}>
-                <IconLogOut />
-                {zh ? "退出登录" : "Sign out"}
-              </button>
-            </>
+            <button className="nav-item" disabled={busy} onClick={() => void act(signOut)}>
+              <IconLogOut />
+              {zh ? "退出登录" : "Sign out"}
+            </button>
           )}
         </div>
       </aside>
@@ -735,14 +729,14 @@ export function Company() {
             <h3>skillto-n-vibe</h3>
             <p>
               {zh
-                ? "每个账号有独立的设备 ID，可保持登录 210 天。旧版原账号请用主按钮恢复，首次换账号选「使用其他账号」。"
-                : "Each account has its own device ID and stays signed in for up to 210 days. Use the main button for your original account or “Use another account” for a new one."}
+                ? "每个账号有独立的设备 ID，可保持登录 210 天。"
+                : "Each account has its own device ID and stays signed in for up to 210 days."}
             </p>
             <div className="nvrow">
               <button
                 disabled={busy || !base.startsWith("https://")}
                 className="primary"
-                onClick={() => void act(() => signIn(false))}
+                onClick={() => void act(signIn)}
               >
                 {busy
                   ? zh
@@ -751,9 +745,6 @@ export function Company() {
                   : zh
                     ? "通过 skillto.ai 登录"
                     : "Sign in with skillto.ai"}
-              </button>
-              <button disabled={busy} onClick={() => void act(() => signIn(true))}>
-                {zh ? "使用其他账号" : "Use another account"}
               </button>
             </div>
           </section>
