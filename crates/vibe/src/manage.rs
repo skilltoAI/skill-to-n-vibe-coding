@@ -405,7 +405,7 @@ impl Host {
             );
         }
         ensure!(titles(r), "PERMISSION_DENIED");
-        let mut rows = self.sessions(g, p, &r["actions"], path)?;
+        let mut rows = self.routes_for(g,p,path,a,None,op=="session.archived" || scope["catalogRevision"].is_null())?;
         let archived = op == "session.archived" || op == "session.restore";
         self.filter_sessions(g, path, &mut rows, archived, r)?;
         if op == "session.archived" {
@@ -532,12 +532,31 @@ impl Host {
 fn next(item: &V) -> Result<String> {
     Ok((field(item, "version")?.parse::<u64>()? + 1).to_string())
 }
+pub(super) fn operations(r:&V,methods:&HashSet<String>)->Vec<&'static str>{
+ if r["toolId"]!="codex"{return vec![];}
+ let mut out=vec![];
+ for op in ["project.register","project.update","project.unshare","session.hide"]{
+  if permits(r,op){out.push(op);}
+ }
+ if titles(r){
+  out.push("desktop.attachSession");
+  for (op,method) in [("session.rename","thread/name/set"),("session.archive","thread/archive"),("session.restore","thread/unarchive")]{
+   if permits(r,op)&&methods.contains(method){out.push(op);}
+  }
+  if permits(r,"session.restore"){out.push("session.archived");}
+ }
+ if permits(r,"project.register"){out.push("project.folders");}
+ out
+}
 pub(super) fn safe_code(error: &anyhow::Error) -> String {
     let code = error.to_string();
     match code.as_str() {
-        "AUTH_CHANGED"
+        "AUTH_CHANGED" | "OWNER_AUTO_REQUIRED" | "CATALOG_REQUIRED"
         | "INVALID_ARGUMENT"
         | "SESSION_BUSY"
+        | "SESSION_CONFLICT"
+        | "SELF_DISPATCH"
+        | "DECISION_STALE" | "UPGRADE_REQUIRED" | "NOT_FOUND"
         | "PERMISSION_DENIED"
         | "IDEMPOTENCY_CONFLICT"
         | "OUTCOME_UNKNOWN"

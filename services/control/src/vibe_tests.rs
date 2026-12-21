@@ -298,7 +298,7 @@ async fn happy_binding_binary() -> Result<()> {
             let data=&result["structuredContent"];
             match i {
                 0=>assert!(result["capabilities"]["tools"].is_object()),
-                2=>{let tools=result["tools"].as_array().unwrap(); assert_eq!(tools.len(),10); assert!(tools.iter().all(|t|t["name"].as_str().unwrap().starts_with("snv_vibe_")));},
+                2=>{let tools=result["tools"].as_array().unwrap(); assert_eq!(tools.len(),20); assert!(tools.iter().all(|t|t["name"].as_str().unwrap().starts_with("snv_vibe_")));},
                 3 if valid=>assert_eq!(data["data"]["devices"][0]["grantId"],id),
                 3=>assert_eq!(data["error"]["code"],"BINDING_REQUIRED"),
                 4=>assert_eq!(data["error"]["code"],"INVALID_ARGUMENT"),
@@ -329,7 +329,7 @@ async fn serve_pipe(
             .strip_prefix("snv_vibe_")
             .context("tool")?;
         let a = &msg["args"];
-        let answer = if op == "create"
+        let answer = if matches!(op,"create"|"dispatch")
             && !matches!(
                 a["prompt"].as_str(),
                 Some(
@@ -673,5 +673,139 @@ async fn owner_quic_without_user_password() -> Result<()> {
         .unwrap()
         .call("c", "vibePolicy", &json!({"mask":0}))?;
     assert!(!db.lock().unwrap().live.contains_key(&a.id));
+    Ok(())
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn snapshot_hot_dispatch_and_stream() -> Result<()> {
+ for route in ["direct","relay"] {
+    let (db,id,pass,mut req)=setup()?;
+    req["route"]=json!(route);req["confirm"]=json!(true);
+    let host=Host::open(std::path::Path::new(":memory:"),Default::default())?;
+    let cwd=std::env::temp_dir().canonicalize()?;
+    let mut g=grant(&id);
+    g["models"]=json!([{"id":"fixture","available":true}]);
+    g["actions"]=json!(["create","titles","continue","approval"]);
+    g["projects"]=json!([{"path":cwd,"canonical":cwd,"key":"local","sessions":[{"id":"fake-native","title":"fixture"}]}]);
+    let snapshot=host.install_directory(&id,B,g)?;
+    let x=connect(&db,&pass,&req,host.clone(),snapshot.clone()).await?;
+    let mut a=json!({"deviceId":A,"grantId":id,"revision":id,"toolId":"codex","projectId":snv_vibe::project_id(&id,"codex",cwd.to_str().unwrap()),"workspaceId":"space","memberId":"member","chiefMemberId":"chief","mode":"existing","requestId":"bind","sessionId":hash(&format!("{id}/fake-native"))});
+    let b=vibe::call(&x,&json!({"op":"session_bind","args":a})).await?;
+    ensure!(b["data"]["sessionRef"].is_string(),"bind: {:?}",b["error"]);
+    a.as_object_mut().unwrap().remove("sessionId");
+    a["sessionRef"]=b["data"]["sessionRef"].clone();
+    a["sessionRevision"]=b["data"]["sessionRevision"].clone();
+    a["modelId"]=json!("fixture");
+    a["intent"]=json!("message");
+    a["prompt"]=json!("fixture only");
+    let mut times=vec![];
+    for i in 0..100 {
+        a["requestId"]=json!(format!("q-{i}"));a["dispatchId"]=a["requestId"].clone();
+        let q=json!({"op":"dispatch","args":a});
+        let now=std::time::Instant::now();
+        let reply=vibe::call(&x,&q).await?;
+        times.push(now.elapsed().as_micros());
+        ensure!(reply["data"]["acceptance"]=="accepted","dispatch: {:?}",reply["error"]);
+        let mut sub=json!({"op":"subscribe","args":{"deviceId":A,"grantId":id,"revision":id,"toolId":"codex","taskId":reply["data"]["taskId"],"afterSeq":0,"eventStream":true,"subscriptionId":"test"}});
+        let mut reader=vibe::Subscription::open(&x,&sub).await?;
+        let mut seq=0;
+        let mut decided=false;
+        let mut idle = std::time::Instant::now();
+        loop{
+            let page=tokio::time::timeout(Duration::from_secs(6),reader.next()).await??;
+            for item in page["data"]["items"].as_array().context("event page")?{seq+=1;ensure!(item["seq"]==seq);}
+            if i==0 && !decided {
+                if page["data"]["items"].as_array().unwrap().is_empty() {
+                    let elapsed=idle.elapsed();
+                    ensure!(elapsed<Duration::from_secs(6));
+                    eprintln!("idle heartbeat {route} {}ms",elapsed.as_millis());
+                } else {
+                    idle=std::time::Instant::now();
+                    continue;
+                }
+            }
+            if !decided && let Some(p)=host.pending().first(){
+                host.decide(field(p,"token")?,false)?;
+                decided=true;
+            }
+            if page["data"]["state"]=="failed" && page["data"]["more"]!=true {break;}
+            if i%10==0 && seq>0 && sub["args"]["afterSeq"]==0 {
+                sub["args"]["afterSeq"]=json!(seq);
+                reader=vibe::Subscription::open(&x,&sub).await?;
+            }
+        }
+        ensure!(seq>=3 && decided);
+    }
+    times.sort();
+    eprintln!("hot {route} n=100 receipt_p95_us={} rtt_us={}",times[94],x.conn.rtt().as_micros());
+    host.revoke(&id)?;
+    ensure!(host.directory(&id,B).is_err());
+ }
+ Ok(())
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+#[ignore = "requires a dedicated private lab and an authenticated disposable peer"]
+async fn two_host_transport_probe() -> Result<()> {
+    let route=std::env::var("SNV_PROBE_ROUTE")?;
+    ensure!(matches!(route.as_str(),"direct"|"relay"));
+    let root=std::path::PathBuf::from(std::env::var("SNV_PRIVATE_LAB")?);
+    let bind:std::net::SocketAddr=std::env::var("SNV_PROBE_BIND")?.parse()?;
+    ensure!(bind.ip().is_ipv4() && !bind.ip().is_unspecified() && bind.port()==0);
+    let (db,_,pass,mut req)=setup()?;
+    req["route"]=json!(route);req["confirm"]=json!(true);
+    let (ep,cert)=link::endpoint(bind)?;
+    let addr=ep.local_addr()?;
+    tokio::spawn(relay::serve(ep,db.clone()));
+    let (a,b)={
+        let mut d=db.lock().unwrap();
+        let a:Ticket=serde_json::from_value(d.call("a","start",&req)?)?;
+        let b=d.live[&a.id].b.clone();
+        (a,b)
+    };
+    let ticket=root.join(format!("{route}.json"));
+    let mut f=std::fs::File::create_new(&ticket)?;
+    serde_json::to_writer(&mut f,&json!({"ticket":b,"addr":addr,"cert":cert,"pass":pass}))?;
+    drop(f);
+    for _ in 0..200{
+        if !ticket.exists(){break}
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    ensure!(!ticket.exists());
+    let cold=std::time::Instant::now();
+    let x=link::bounded(addr,&cert,&a,true,&pass,b"").await?;
+    eprintln!("connected {route} {}ms",cold.elapsed().as_millis());
+    let mut times=vec![];
+    for i in 0..100{
+        let start=std::time::Instant::now();
+        let v=vibe::call(&x,&json!({"op":"probe","idx":i})).await?;
+        ensure!(v["data"]["probe"]==i);
+        times.push(start.elapsed().as_micros());
+    }
+    times.sort();
+    eprintln!("{route} n=100 median_us={} p95_us={} rtt_us={}",times[49],times[94],x.conn.rtt().as_micros());
+    if std::env::var_os("SNV_PROBE_LEGACY").is_some(){return Ok(());}
+    let mut sub=json!({"op":"subscribe","args":{"eventStream":true,"afterSeq":0}});
+    let mut seq=0u64;
+    for _ in 0..2{
+        sub["args"]["afterSeq"]=json!(seq);
+        let start=std::time::Instant::now();
+        let mut stream=vibe::Subscription::open(&x,&sub).await?;
+        for _ in 0..2{
+            let p=stream.next().await?;
+            seq+=1;
+            ensure!(p["data"]["items"][0]["seq"]==seq);
+        }
+        eprintln!("stream through seq={seq} elapsed_us={}",start.elapsed().as_micros());
+    }
+    eprintln!("stream resumed seq={seq}");
+    if std::env::var_os("SNV_PROBE_SHORT").is_some(){return Ok(());}
+    for idle in [30u64,305]{
+        tokio::time::sleep(Duration::from_secs(idle)).await;
+        let start=std::time::Instant::now();
+        let v=vibe::call(&x,&json!({"op":"probe","idx":idle})).await?;
+        ensure!(v["data"]["probe"]==idle);
+        eprintln!("{route} idle={idle}s elapsed_us={}",start.elapsed().as_micros());
+    }
     Ok(())
 }

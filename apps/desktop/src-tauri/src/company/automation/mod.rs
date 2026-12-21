@@ -3,7 +3,9 @@ use super::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use tauri::Emitter;
 use tokio::sync::oneshot;
+pub(crate) mod happy;
 mod ipc;
+mod local_catalog;
 use ops::handle;
 mod ops;
 #[derive(Clone)]
@@ -46,6 +48,8 @@ fn db() -> Result<Connection> {
 fn init() -> Result<()> {
     db()?.execute_batch("CREATE TABLE IF NOT EXISTS items(account TEXT,profile TEXT,kind TEXT,id TEXT,body TEXT NOT NULL,PRIMARY KEY(account,profile,kind,id));
  CREATE TABLE IF NOT EXISTS audit(at INTEGER,account TEXT,profile TEXT,tool TEXT,device TEXT,result TEXT,request_id TEXT);
+ CREATE TABLE IF NOT EXISTS happy_rpc_ms(at INTEGER,operation TEXT,wait_ms INTEGER,service_ms INTEGER);
+ DELETE FROM happy_rpc_ms WHERE at<unixepoch()-86400;
  CREATE TABLE IF NOT EXISTS mutations(account TEXT,profile TEXT,id TEXT,at INTEGER,PRIMARY KEY(account,profile,id));
  CREATE TABLE IF NOT EXISTS settings(id TEXT PRIMARY KEY,val INTEGER);
  INSERT OR IGNORE INTO settings(id,val) VALUES('enabled',1);
@@ -234,7 +238,7 @@ pub(super) async fn ui(app: &AppHandle, op: &str, v: V) -> Result<V> {
     }
     let p = profile(&v)?;
     ensure!(
-        p != "happy" || matches!(op, "ai.list" | "ai.enable" | "ai.bind"),
+        p != "happy" || matches!(op, "ai.list" | "ai.enable" | "ai.bind" | "ai.launchHappy"),
         "PERMISSION_DENIED"
     );
     let x = Ctx {
@@ -244,6 +248,9 @@ pub(super) async fn ui(app: &AppHandle, op: &str, v: V) -> Result<V> {
         app: app.clone(),
     };
     match op {
+        "ai.launchHappy" if p == "happy" => {
+            return tokio::task::spawn_blocking(happy::launch).await?;
+        }
         "ai.skill" => return Ok(json!({"path":install_skill(p)?})),
         "ai.list" => {
             let c = db()?;
@@ -263,6 +270,7 @@ pub(super) async fn ui(app: &AppHandle, op: &str, v: V) -> Result<V> {
             let on = v["enabled"].as_bool().context("switch")?;
             db()?.execute("INSERT OR REPLACE INTO settings VALUES('enabled',?)", [on])?;
             if !on {
+                happy::clear();
                 stop_where(|_| true).await;
                 ops::cancel_all(None);
             }

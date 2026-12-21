@@ -4,8 +4,49 @@ pub mod claude;
 pub mod codex;
 mod manage;
 mod native_image;
+mod preapproval;
+mod directory;
+mod v2;
 pub use manage::canonical_dir;
 
+// Only stable public codes may cross the provider boundary.
+fn public_failure(error: &anyhow::Error) -> &'static str {
+    match error.to_string().as_str() {
+        "CLAUDE_ISOLATION_UNVERIFIED" => "CLAUDE_ISOLATION_UNVERIFIED",
+        "CLAUDE_PLUGINS_ACTIVE" => "CLAUDE_PLUGINS_ACTIVE",
+        "CLAUDE_TOOLS_ACTIVE" => "CLAUDE_TOOLS_ACTIVE",
+        "CLAUDE_MCP_ACTIVE" => "CLAUDE_MCP_ACTIVE",
+        "STEER_REJECTED" => "STEER_REJECTED",
+        "DECISION_STALE" => "DECISION_STALE",
+        "EXTERNAL_BUSY" => "EXTERNAL_BUSY",
+        "APPROVAL_TIMEOUT" => "APPROVAL_TIMEOUT",
+        "APPROVAL_DENIED" => "APPROVAL_DENIED",
+        "PROJECT_DIRECTORY_BLOCKED" => "PROJECT_DIRECTORY_BLOCKED",
+        "CODEX_INIT_TIMEOUT" => "CODEX_INIT_TIMEOUT",
+        "CODEX_ACCOUNT_TIMEOUT" => "CODEX_ACCOUNT_TIMEOUT",
+        "CODEX_CONFIG_TIMEOUT" => "CODEX_CONFIG_TIMEOUT",
+        "CODEX_RESUME_TIMEOUT" => "CODEX_RESUME_TIMEOUT",
+        "CODEX_START_TIMEOUT" => "CODEX_START_TIMEOUT",
+        "LOGIN_REQUIRED" => "LOGIN_REQUIRED",
+        "UNSUPPORTED" => "UNSUPPORTED",
+        "PERMISSION_DENIED" => "PERMISSION_DENIED",
+        "RESPONSE_TOO_LARGE" => "RESPONSE_TOO_LARGE",
+        _ => "PROVIDER_FAILED",
+    }
+}
+
+fn model_in_project(model: &V, project_id: &str) -> bool {
+    match model.get("projectIds") {
+        None => model["temporary"] != true,
+        Some(ids) => {
+            list(ids).iter().any(|id| id == project_id)
+                && (model["temporary"] != true
+                    || model["expiresAt"]
+                        .as_u64()
+                        .is_some_and(|t| t > now() * 1000))
+        }
+    }
+}
 fn supported_model(tool: &str, m: &V) -> bool {
     native_image::allowed(tool, m)
         || (m["id"] != native_image::ID
@@ -72,6 +113,7 @@ fn opaque(grant: &str, s: &str) -> String {
     hash(&format!("{grant}/{s}"))
 }
 struct State {
+    steering: HashMap<String, tokio::sync::mpsc::Sender<v2::Correction>>,
     db: Connection,
     notice: Option<V>,
     jobs: HashMap<String, AbortHandle>,
@@ -79,6 +121,7 @@ struct State {
     reviews: HashMap<String, (String, V, tokio::sync::oneshot::Sender<bool>)>,
 }
 pub struct Host {
+    pool: Mutex<HashMap<String, (tokio::time::Instant, codex::Rpc, V)>>,
     state: Mutex<State>,
     gate: tokio::sync::RwLock<()>,
     protocol: tokio::sync::OnceCell<HashSet<String>>,
@@ -99,6 +142,7 @@ impl Host {
         db.execute_batch("PRAGMA secure_delete=ON;
             BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,g TEXT,project TEXT,native TEXT,stamp INTEGER,fp TEXT,state TEXT);
+            CREATE TABLE IF NOT EXISTS receipts(task TEXT PRIMARY KEY,accepted INTEGER,request TEXT);
             CREATE TABLE IF NOT EXISTS task_actor(task TEXT PRIMARY KEY,actor TEXT);
             CREATE INDEX IF NOT EXISTS by_scope ON tasks(g,project,native);
             CREATE TABLE IF NOT EXISTS native_images(task TEXT PRIMARY KEY,aid TEXT,content BLOB);
@@ -107,13 +151,18 @@ impl Host {
             UPDATE tasks SET state='unknown' WHERE state in ('queued','running');
             COMMIT;")?;
         manage::init(&db)?;
+        directory::init(&db)?;
+        v2::init(&db)?;
+        preapproval::init(&db)?;
         Ok(Arc::new(Self {
+            pool: Default::default(),
             gate: Default::default(),
             protocol: Default::default(),
             state: Mutex::new(State {
                 db,
                 notice: None,
                 jobs: HashMap::new(),
+                steering: Default::default(),
                 revoked: HashSet::new(),
                 reviews: HashMap::new(),
             }),
@@ -135,10 +184,8 @@ impl Host {
             )?;
             s.reviews.insert(id.to_owned(), (token, detail, tx));
         }
-        let approved = matches!(
-            tokio::time::timeout(Duration::from_secs(90), rx).await,
-            Ok(Ok(true))
-        );
+        let decision = tokio::time::timeout(Duration::from_secs(90), rx).await;
+        let approved = matches!(decision, Ok(Ok(true)));
         let mut s = self.state.lock().unwrap();
         s.reviews.remove(id);
         ensure!(s.jobs.contains_key(id), "AUTH_CHANGED");
@@ -147,7 +194,10 @@ impl Host {
             id,
             json!({"type":"progress","stage":if approved{"approved"}else{"denied"}}),
         )?;
-        ensure!(approved, "PERMISSION_DENIED");
+        if decision.is_err() {
+            bail!("APPROVAL_TIMEOUT")
+        }
+        ensure!(approved, "APPROVAL_DENIED");
         Ok(())
     }
     pub fn isolation_notice(&self) -> Option<V> {
@@ -176,6 +226,7 @@ impl Host {
             .map_err(|_| anyhow::anyhow!("AUTH_CHANGED"))
     }
     pub fn shutdown(&self) {
+        self.pool.lock().unwrap().clear();
         let mut s = self.state.lock().unwrap();
         s.reviews.clear();
         let jobs = std::mem::take(&mut s.jobs);
@@ -185,6 +236,7 @@ impl Host {
         }
     }
     pub fn disconnect(&self, g: &str, peer: &str) -> Result<()> {
+        self.pool.lock().unwrap().clear();
         let mut s = self.state.lock().unwrap();
         let ids=s.db.prepare("SELECT id FROM tasks JOIN task_actor ON task=id WHERE g=? AND actor=? AND state IN ('queued','running')")?.query_map(params![g,peer],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         for id in ids {
@@ -197,9 +249,12 @@ impl Host {
         Ok(())
     }
     pub fn revoke(&self, g: &str) -> Result<()> {
+        self.pool.lock().unwrap().clear();
         let mut s = self.state.lock().unwrap();
         s.revoked.insert(g.into());
         manage::forget(&s.db, g)?;
+        s.db.execute("DELETE FROM directories WHERE g=?",[g])?;
+        s.db.execute("DELETE FROM routes WHERE g=?",[g])?;
         let ids =
             s.db.prepare("SELECT id FROM tasks WHERE g=?")?
                 .query_map([g], |r| r.get::<_, String>(0))?
@@ -209,10 +264,13 @@ impl Host {
             if let Some(job) = s.jobs.remove(&id) {
                 job.abort();
             }
+            s.db.execute("DELETE FROM receipts WHERE task=?",[&id])?;
             s.db.execute("DELETE FROM native_images WHERE task=?", [&id])?;
+            s.db.execute("DELETE FROM deliveries_v2 WHERE task=?", [&id])?;
             s.db.execute("DELETE FROM task_actor WHERE task=?", [&id])?;
             s.db.execute("DELETE FROM events WHERE task=?", [&id])?;
         }
+        s.db.execute("DELETE FROM bindings_v2 WHERE g=?", [g])?;
         s.db.execute("DELETE FROM tasks WHERE g=?", [g])?;
         Ok(())
     }
@@ -231,9 +289,26 @@ impl Host {
         Ok(())
     }
     fn transition(s: &mut State, id: &str, state: &str, native: Option<&str>) -> Result<()> {
+        Self::finish(s, id, state, native, None)
+    }
+    fn finish(
+        s: &mut State,
+        id: &str,
+        state: &str,
+        native: Option<&str>,
+        code: Option<&str>,
+    ) -> Result<()> {
+        if state != "running" {
+            s.steering.remove(id);
+        }
         let tx = s.db.transaction()?;
         ensure!(tx.execute(&format!("UPDATE tasks SET state=?,native=coalesce(?,native),stamp=? WHERE id=? AND {LIVE}"),params![state,native,now() as i64*1000,id])?==1,"AUTH_CHANGED");
-        Self::record(&tx, id, json!({"type":"state","state":state}))?;
+        if let Some(n)=native { directory::remember(&tx,id,n)?; }
+        let mut event = json!({"type":"state","state":state});
+        if let Some(code) = code {
+            event["errorCode"] = json!(code);
+        }
+        Self::record(&tx, id, event)?;
         tx.commit()?;
         Ok(())
     }
@@ -245,7 +320,7 @@ impl Host {
         ensure!(s.jobs.contains_key(id), "AUTH_CHANGED");
         Self::record(&s.db, id, event)
     }
-    fn sessions(&self, g: &str, p: &V, actions: &V, project: &str) -> Result<Vec<V>> {
+    fn sessions(&self, g: &str, p: &V, _actions: &V, project: &str) -> Result<Vec<V>> {
         let mut rows = list(&p["sessions"]).to_vec();
         let s = self.state.lock().unwrap();
         let mut q=s.db.prepare("SELECT native,max(stamp) FROM tasks WHERE g=? AND project=? AND native IS NOT NULL GROUP BY native ORDER BY 2 DESC,native")?;
@@ -261,7 +336,7 @@ impl Host {
         }
         for v in &mut rows {
             v["sessionId"] = json!(opaque(g, field(v, "id")?));
-            v["actions"] = actions.clone();
+            if let Some(row)=v.as_object_mut(){row.remove("actions");}
         }
         Ok(rows)
     }
@@ -275,7 +350,12 @@ impl Host {
             .await
         {
             Ok(data) => json!({"data":data}),
-            Err(e) => json!({"error":manage::safe_code(&e)}),
+            Err(e) => {
+                let code=manage::safe_code(&e);
+                if !matches!(request["op"].as_str(),Some("create"|"dispatch")){return json!({"error":code});}
+                let rejected=matches!(code.as_str(),"OWNER_AUTO_REQUIRED"|"INVALID_ARGUMENT"|"VERSION_CONFLICT"|"SESSION_BUSY"|"SESSION_CONFLICT"|"SELF_DISPATCH"|"UNSUPPORTED"|"UPGRADE_REQUIRED"|"IDEMPOTENCY_CONFLICT"|"PERMISSION_DENIED");
+                json!({"error":code,"acceptance":if rejected{"rejected"}else{"unknown"}})
+            },
         }
     }
     pub async fn handle(self: &Arc<Self>, scope: &V, op: &str, a: &V) -> Result<V> {
@@ -306,15 +386,23 @@ impl Host {
                 ) && r["mediaVersion"].is_null()
             });
         ensure!(resources.clone().next().is_some(), "UNSUPPORTED");
+        let owner_text = preapproval::owner_text(scope);
         if op == "catalog" {
+            let methods=self.protocol.get_or_init(||codex::management_methods(&self.exe)).await;
             let tools = resources.clone().map(|r| {
                 let tool=r["toolId"].as_str().unwrap_or_default();
                 let models=list(&r["models"]).iter().filter(|m|supported_model(tool,m)).map(|m|{
                     let mut v=m.clone();
                     v["source"]=json!("builtin");
+                    if let Some(obj)=v.as_object_mut(){obj.remove("textApproval");}
+                    if owner_text && preapproval::text_model(tool,m) {
+                        v["textApproval"]=json!("owner_auto");
+                    }
                     v
                 }).collect::<Vec<_>>();
-                json!({"id":tool,"name":r["name"],"models":models,"actions":r["actions"],"projectCount":list(&r["projects"]).len()})
+                let codex=tool=="codex";
+                let protocol=json!({"version":2,"fastDispatch":codex,"dispatch":codex,"conditionalCreate":tool=="claude","acceptanceEvidence":true,"subscribe":true,"eventStream":true,"queue":codex,"steer":codex && methods.contains("turn/steer") && !list(&r["actions"]).contains(&json!("approval"))});
+                json!({"protocol":protocol,"operations":manage::operations(r,methods),"id":tool,"name":r["name"],"models":models,"actions":r["actions"],"projectCount":list(&r["projects"]).len()})
             }).collect::<Vec<_>>();
             let mut union = vec![];
             for r in resources {
@@ -325,17 +413,84 @@ impl Host {
                 }
             }
             return Ok(
-                json!({"deviceId":scope["deviceId"],"grantId":g,"revision":g,"online":true,"tools":tools,"actions":union}),
+                json!({"catalogRevision":scope["catalogRevision"],"deviceId":scope["deviceId"],"grantId":g,"revision":g,"online":true,"tools":tools,"actions":union}),
             );
         }
         ensure!(
             a["deviceId"] == scope["deviceId"] && a["grantId"] == g && a["revision"] == g,
             "AUTH_CHANGED"
         );
+        let permit = &scope["ownerPreapproval"];
+        let peer = scope["recipient"].as_str().unwrap_or_default();
+        if matches!(
+            op,
+            "status" | "events" | "cancel" | "artifacts" | "reconcile" | "snapshot" | "subscribe"
+        ) {
+            let mut id = if let Some(id) = a["taskId"].as_str() {
+                id.to_owned()
+            } else {
+                v2::request(g, peer, field(a, "requestId")?)
+            };
+            let s = self.state.lock().unwrap();
+            if op=="reconcile" && a["taskId"].is_null() && a["toolId"]=="claude" {
+                id=opaque(g,&format!("{}/{}",scope["recipient"],field(a,"requestId")?));
+            }
+            ensure!(!s.db.query_row("SELECT EXISTS(SELECT 1 FROM deliveries_v2 d JOIN bindings_v2 b ON b.ref=d.ref WHERE d.task=? AND (b.peer<>? OR b.g<>?))",params![id,peer,g],|r|r.get::<_,bool>(0))?,"PERMISSION_DENIED");
+            if op == "reconcile" {
+                ensure!(
+                    s.db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND g=?)",
+                        params![id, g],
+                        |r| r.get::<_, bool>(0)
+                    )?,
+                    "NOT_FOUND"
+                );
+            }
+        }
+        if matches!(op, "reconcile" | "snapshot" | "subscribe") {
+            let mut args = a.clone();
+            if args["taskId"].is_null() {
+                let req=field(a,"requestId")?;
+                args["taskId"]=json!(if a["toolId"]=="claude"{opaque(g,&format!("{}/{}",scope["recipient"],req))}else{v2::request(g,peer,req)});
+            }
+            if args["afterSeq"].is_null() {
+                args["afterSeq"] = json!(0);
+            }
+            if op == "subscribe" {
+                drop(_read);
+                for _ in 0..60 {
+                    let sample = self.task(g, "events", &args)?;
+                    if !list(&sample["items"]).is_empty()
+                        || matches!(
+                            sample["state"].as_str(),
+                            Some("completed" | "failed" | "cancelled" | "unknown")
+                        )
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            let mut res = self.task(
+                g,
+                if op == "reconcile" {
+                    "status"
+                } else {
+                    "events"
+                },
+                &args,
+            )?;
+            res["baseSeq"] = res["seq"].clone();
+            return Ok(res);
+        }
+        if matches!(op, "queue" | "decide") {
+            return v2::control(self, g, peer, op, a);
+        }
         if matches!(op, "status" | "events" | "cancel" | "artifacts") {
             return self.task(g, op, a);
         }
         if op == "projects" {
+            let methods=self.protocol.get_or_init(||codex::management_methods(&self.exe)).await;
             let wanted = field(a, "toolId")?;
             let s = self.state.lock().unwrap();
             let mut q =
@@ -355,14 +510,40 @@ impl Host {
                 for p in list(&r["projects"]) {
                     let path = field(p, "path")?;
                     let key = project_key(tool, path);
-                    items.push(json!({
-                        "toolId":tool, "projectId":opaque(g,&key),
+                    let pid = opaque(g, &key);
+                    let mut item = json!({
+                        "toolId":tool, "projectId":pid,"actions":r["actions"],"operations":manage::operations(r,methods),
                         "name":p["displayName"].as_str().or_else(||Path::new(path).file_name().and_then(|s|s.to_str())).unwrap_or("Project"),
                         "version":p["version"].as_str().unwrap_or("1"),"shared":true,
                         "directoryAvailable":Path::new(path).is_dir(),"desktop":"manual_required",
                         "path":paths.then_some(path),
                         "updatedAt":p["updatedAt"].as_i64().max(recent.get(&key).copied())
-                    }));
+                    });
+                    if tool == "claude" {
+                        let ids = list(&r["models"])
+                            .iter()
+                            .filter(|m| {
+                                m["available"] == true
+                                    && supported_model(tool, m)
+                                    && model_in_project(m, &pid)
+                            })
+                            .map(|m| m["id"].clone())
+                            .collect::<Vec<_>>();
+                        let readonly = ids.is_empty()
+                            || !list(&r["actions"])
+                                .iter()
+                                .any(|a| a == "create" || a == "continue");
+                        item["modelIds"] = json!(ids);
+                        item["readOnly"] = json!(readonly);
+                        item["temporary"] = json!(p["temporary"] == true);
+                        item["actions"] = json!(
+                            list(&r["actions"])
+                                .iter()
+                                .filter(|a| !readonly || *a == "titles" || *a == "path")
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                    items.push(item);
                 }
             }
             ensure!(matched, "PERMISSION_DENIED");
@@ -377,16 +558,34 @@ impl Host {
         let actions = &scope["actions"];
         let allowed = |what: &str| list(actions).iter().any(|v| v == what);
         let bucket = |path: &str| project_key(tool, path);
+        if op == "capabilities" {
+            let steer = tool == "codex"
+                && !allowed("approval")
+                && self
+                    .protocol
+                    .get_or_init(|| codex::management_methods(&self.exe))
+                    .await
+                    .contains("turn/steer");
+            return Ok(
+                json!({"version":2,"subscribe":true,"queue":tool=="codex","steer":steer,"independent":tool=="codex"&&allowed("create"),"precreate":false,"attachments":false,"cancel":true,"dispatch":tool=="codex"}),
+            );
+        }
         let projects = list(&scope["projects"]);
         let p = projects
             .iter()
             .find(|p| a["projectId"] == opaque(g, &bucket(p["path"].as_str().unwrap_or_default())))
             .context("PERMISSION_DENIED")?;
         let project = bucket(field(p, "path")?);
-        let mut rows = self.sessions(g, p, actions, &project)?;
+        let resolved_native=if op=="dispatch" {
+            v2::resolve(&self.state.lock().unwrap().db,g,peer,&project,a)?
+        }else{None};
+        let mut rows = self.routes_for(g,p,&project,a,resolved_native.as_deref(),op=="sessions")?;
         if tool == "codex" {
             self.filter_sessions(g, &project, &mut rows, false, scope)?;
-            if op == "create" || op == "history" {
+            if matches!(
+                op,
+                "create" | "history" | "dispatch" | "session_bind" | "session_open"
+            ) {
                 manage::check_dir(p)?;
             }
         }
@@ -399,7 +598,16 @@ impl Host {
             }
             return page(rows, a, true);
         }
-        let native = if a["sessionId"].is_null() {
+        let v2 = op == "dispatch";
+        let native = if v2 {
+            let n = resolved_native;
+            ensure!(
+                n.as_ref()
+                    .is_none_or(|s| rows.iter().any(|v| v["id"] == *s)),
+                "PERMISSION_DENIED"
+            );
+            n
+        } else if a["sessionId"].is_null() {
             None
         } else {
             let v = rows
@@ -408,6 +616,26 @@ impl Host {
                 .context("PERMISSION_DENIED")?;
             Some(field(v, "id")?.to_owned())
         };
+        if matches!(op, "session_bind" | "session_open") {
+            ensure!(
+                tool == "codex"
+                    && allowed(if native.is_some() {
+                        "continue"
+                    } else {
+                        "create"
+                    }),
+                "PERMISSION_DENIED"
+            );
+            return v2::bind(
+                &self.state.lock().unwrap().db,
+                g,
+                peer,
+                &project,
+                a,
+                native.as_deref(),
+                op == "session_open",
+            );
+        }
         let use_claude = tool == "claude" && self.claude.is_some();
         ensure!(
             tool == "codex" || (use_claude && op == "create"),
@@ -430,7 +658,7 @@ impl Host {
             );
             return page(rows, a, false);
         }
-        ensure!(op == "create", "UNSUPPORTED");
+        ensure!(v2 || op == "create", "UNSUPPORTED");
         ensure!(
             allowed(if native.is_some() {
                 "continue"
@@ -444,6 +672,10 @@ impl Host {
             .iter()
             .find(|m| m["id"] == model && m["available"] == true && supported_model(tool, m))
             .context("PERMISSION_DENIED")?;
+        ensure!(
+            model_in_project(selected, field(a, "projectId")?),
+            "PERMISSION_DENIED"
+        );
         let image = native_image::allowed(tool, selected);
         ensure!(
             !image || (native.is_none() && allowed("create")),
@@ -459,7 +691,10 @@ impl Host {
             request.len() <= 128 && prompt.len() <= 32768,
             "INVALID_ARGUMENT"
         );
-        let id = if scope["projectWide"] == true {
+        ensure!(!v2 || !image, "UNSUPPORTED");
+        let id = if v2 {
+            v2::request(g, peer, request)
+        } else if scope["projectWide"] == true {
             opaque(g, &format!("{recipient}/{request}"))
         } else {
             opaque(g, request)
@@ -467,7 +702,13 @@ impl Host {
         let cwd = PathBuf::from(field(p, "path")?);
         ensure!(cwd.is_absolute() && cwd.is_dir(), "UNSUPPORTED");
         let kind = if image { "codex-image" } else { tool }.to_owned();
-        let fp = hash(&json!([model, prompt, native, project]).to_string());
+        let fp = if v2 {
+            hash(&a.to_string())
+        } else {
+            if a["requireOwnerAuto"]==true {
+                hash(&json!([model,prompt,native,project,"owner_auto"]).to_string())
+            } else {hash(&json!([model, prompt, native, project]).to_string())}
+        };
         {
             let mut s = self.state.lock().unwrap();
             ensure!(!s.revoked.contains(g), "AUTH_CHANGED");
@@ -479,8 +720,18 @@ impl Host {
             if let Some(old) = old {
                 ensure!(old == fp, "IDEMPOTENCY_CONFLICT");
             } else {
+                if !v2 && native.is_some() {
+                    ensure!(
+                        !s.db.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM bindings_v2 WHERE native=? AND peer=?)",
+                            params![native, peer],
+                            |r| r.get::<_, bool>(0)
+                        )?,
+                        "UPGRADE_REQUIRED"
+                    );
+                }
                 ensure!(s.jobs.len() < 10, "SESSION_BUSY");
-                ensure!(!s.db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM tasks WHERE native=? AND ({LIVE} OR state='unknown'))"),[native.as_deref()],|r|r.get::<_,bool>(0))?,"SESSION_BUSY");
+                ensure!(v2||!s.db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM tasks WHERE native=? AND ({LIVE} OR state='unknown'))"),[native.as_deref()],|r|r.get::<_,bool>(0))?,"SESSION_BUSY");
                 let tx = s.db.transaction()?;
                 tx.execute(
                     "INSERT INTO tasks VALUES(?,?,?,?,?,?,'queued')",
@@ -490,14 +741,62 @@ impl Host {
                     "INSERT INTO task_actor VALUES(?,?)",
                     params![id, recipient.as_str().unwrap_or_default()],
                 )?;
-                Self::record(&tx, &id, json!({"type":"state","state":"queued"}))?;
+                if v2 {
+                    v2::accept(&tx, g, peer, &id, a, native.as_deref())?;
+                } else {
+                    Self::record(&tx, &id, json!({"type":"state","state":"queued"}))?;
+                }
+                let automatic = owner_text
+                    && use_claude
+                    && !image
+                    && op == "create"
+                    && preapproval::text_model(tool, selected)
+                    && preapproval::plain(a);
+                ensure!(a["requireOwnerAuto"].is_null() || a["requireOwnerAuto"] == false || automatic, "OWNER_AUTO_REQUIRED");
+                tx.execute("INSERT INTO receipts VALUES(?,unixepoch()*1000,?)",params![id,request])?;
+                if automatic {
+                    Self::record(
+                        &tx,
+                        &id,
+                        json!({"type":"progress","stage":"approved","source":"owner_auto"}),
+                    )?;
+                }
+                let preapproved = automatic
+                    || use_claude
+                        && selected["scope"] == "owner-native-projects"
+                        && preapproval::consume(
+                            &tx,
+                            permit,
+                            peer,
+                            g,
+                            &id,
+                            &cwd,
+                            &model,
+                            &prompt,
+                            native.as_deref(),
+                        )?;
                 tx.commit()?;
-                let review = image || use_claude || allowed("approval");
+                let review = !preapproved && (image || use_claude || allowed("approval"));
                 let persist = allowed("continue") && use_claude;
                 let h = self.clone();
                 let key = id.clone();
+                let steering = v2
+                    && !review
+                    && self
+                        .protocol
+                        .get()
+                        .is_some_and(|p| p.contains("turn/steer"));
                 let job = tokio::spawn(async move {
                     let result = tokio::time::timeout(Duration::from_secs(300), async {
+                        let native=if v2{
+                          match v2::wait(&h,&key,native).await?{
+                              v2::Ready::Turn(n)=>n,
+                              v2::Ready::Correction(target)=>{
+                                  ensure!(steering,"UNSUPPORTED");
+                                  return v2::correct(&h,&key,&target,&prompt).await;
+                              }
+                          }
+                        }else{native};
                         if review {
                             h.review(&key,json!({"recipient":recipient,"model":model,"cwd":cwd,"prompt":prompt,"resuming":native.is_some(),"kind":kind})).await?;
                         }
@@ -514,21 +813,29 @@ impl Host {
                         }
                     })
                     .await;
-                    let state = match result {
-                        Ok(Ok(())) => "completed",
-                        Ok(Err(_)) => "failed",
-                        Err(_) => "unknown",
+                    let (state, code) = match result {
+                        Ok(Ok(())) => ("completed", None),
+                        Ok(Err(e)) if e.to_string() == "SUBMISSION_UNKNOWN" => {
+                            ("unknown", Some("SUBMISSION_UNKNOWN"))
+                        }
+                        Ok(Err(e)) => ("failed", Some(public_failure(&e))),
+                        Err(_) => ("unknown", Some("TASK_TIMEOUT")),
                     };
                     let mut s = h.state.lock().unwrap();
                     s.reviews.remove(&key);
+                    s.steering.remove(&key);
                     if s.jobs.remove(&key).is_some() {
-                        let _ = Host::transition(&mut s, &key, state, None);
+                        let _ = Host::finish(&mut s, &key, state, None, code);
                     }
                 });
                 s.jobs.insert(id.clone(), job.abort_handle());
             }
         }
-        self.task(g, "status", &json!({"taskId":id}))
+        let mut result = self.task(g, "status", &json!({"taskId":id})).context("OUTCOME_UNKNOWN")?;
+        if v2 {
+            result["dispatchId"] = a["dispatchId"].clone();
+        }
+        Ok(result)
     }
     fn task(&self, g: &str, op: &str, a: &V) -> Result<V> {
         let id = field(a, "taskId")?;
@@ -547,10 +854,24 @@ impl Host {
         {
             job.abort();
             s.reviews.remove(id);
-            state = "cancelled".into();
+            let uncertain=s.db.query_row("SELECT EXISTS(SELECT 1 FROM deliveries_v2 WHERE task=? AND phase IN ('submitting','submitted'))",[id],|r|r.get::<_,bool>(0))?;
+            state = if uncertain { "unknown" } else { "cancelled" }.into();
             Self::transition(&mut s, id, &state, None)?;
         }
         let mut result = json!({"taskId":id,"state":state,"sessionId":tid.map(|s|opaque(g,&s))});
+        if matches!(state.as_str(), "failed" | "unknown") {
+            let code:Option<String> = s.db.query_row("SELECT json_extract(body,'$.errorCode') FROM events WHERE task=? ORDER BY seq DESC LIMIT 1",[id],|r|r.get(0)).optional()?.flatten();
+            if let Some(code) = code {
+                result["errorCode"] = json!(code);
+            }
+        }
+        if let Some((at,request))=s.db.query_row("SELECT accepted,request FROM receipts WHERE task=?",[id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()? {
+            result["acceptance"]=json!("accepted");
+            result["acceptedAt"]=json!(at);
+            result["requestId"]=json!(request);
+            result["seq"]=json!(s.db.query_row("SELECT coalesce(max(seq),0) FROM events WHERE task=?",[id],|r|r.get::<_,i64>(0))?);
+        }
+        v2::annotate(&s.db, id, &mut result)?;
         if op == "events" {
             let after = a["afterSeq"]
                 .as_i64()

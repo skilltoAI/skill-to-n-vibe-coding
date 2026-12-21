@@ -606,7 +606,12 @@ pub(super) async fn handle(x: &Ctx, t: &str, a: &V, id: &str) -> Result<V> {
         ensure!(enabled(), "MCP_DISABLED");
         ensure!(account()? == x.account, "LOGIN_REQUIRED");
         let op = t.strip_prefix("snv_vibe_").context("PERMISSION_DENIED")?;
-        return crate::company::vibe_client::request(op, a).await;
+        let mut reply=crate::company::vibe_client::request(op,a).await?;
+        if op=="presence" {
+            reply["accountKey"]=json!(x.account);
+            reply["selfDeviceId"]=auth()?.session["id"].clone();
+        }
+        return Ok(reply);
     }
     ensure!(!t.starts_with("snv_vibe_"), "PERMISSION_DENIED");
     if t == "snv_status" {

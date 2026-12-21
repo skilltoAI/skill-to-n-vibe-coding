@@ -5,8 +5,28 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "local": {
+          "type": "boolean"
+        },
         "requestId": {
           "type": "string"
+        },
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "refresh": {
+          "type": "string",
+          "enum": [
+            "initial",
+            "manual"
+          ]
         }
       },
       "required": [],
@@ -19,6 +39,9 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "local": {
+          "type": "boolean"
+        },
         "deviceId": {
           "type": "string",
           "pattern": "^[0-9]{9}$"
@@ -40,6 +63,9 @@
         },
         "requestId": {
           "type": "string"
+        },
+        "catalogRevision": {
+          "type": "string"
         }
       },
       "required": [
@@ -57,6 +83,9 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "local": {
+          "type": "boolean"
+        },
         "deviceId": {
           "type": "string",
           "pattern": "^[0-9]{9}$"
@@ -80,6 +109,9 @@
           "type": "string"
         },
         "requestId": {
+          "type": "string"
+        },
+        "catalogRevision": {
           "type": "string"
         }
       },
@@ -126,6 +158,9 @@
         },
         "sessionId": {
           "type": "string"
+        },
+        "requireOwnerAuto": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -394,6 +429,424 @@
         "operation",
         "requestId"
       ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_capabilities",
+    "description": "V2 capabilities",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId"
+      ],
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_session_open",
+    "description": "V2 session_open",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId"
+      ],
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string"
+        },
+        "memberId": {
+          "type": "string"
+        },
+        "chiefMemberId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_session_bind",
+    "description": "V2 session_bind",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId"
+      ],
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string"
+        },
+        "memberId": {
+          "type": "string"
+        },
+        "chiefMemberId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "confirmShared": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_dispatch",
+    "description": "V2 dispatch",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId"
+      ],
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string"
+        },
+        "memberId": {
+          "type": "string"
+        },
+        "sessionRef": {
+          "type": "string"
+        },
+        "sessionRevision": {
+          "type": "integer"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "dispatchId": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "intent": {
+          "type": "string"
+        },
+        "fromMemberId": {
+          "type": "string"
+        },
+        "parentDispatchId": {
+          "type": "string"
+        },
+        "attachmentRefs": {
+          "type": "array"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_reconcile",
+    "description": "V2 reconcile",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId"
+      ],
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_snapshot",
+    "description": "V2 snapshot",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId"
+      ],
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "afterSeq": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_subscribe",
+    "description": "V2 subscribe",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId"
+      ],
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "afterSeq": {
+          "type": "integer"
+        },
+        "subscriptionId": {
+          "type": "string"
+        },
+        "unsubscribe": {
+          "type": "boolean"
+        },
+        "eventStream": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_queue",
+    "description": "V2 queue",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId"
+      ],
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string"
+        },
+        "sessionRef": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "queueRevision": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_decide",
+    "description": "V2 decide",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "grantId",
+        "revision",
+        "toolId"
+      ],
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "toolId": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string"
+        },
+        "sessionRef": {
+          "type": "string"
+        },
+        "sessionRevision": {
+          "type": "integer"
+        },
+        "memberId": {
+          "type": "string"
+        },
+        "chiefMemberId": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "decisionId": {
+          "type": "string"
+        },
+        "targetTurnId": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "snv_vibe_presence",
+    "description": "Read local account and provider link status without discovery",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
       "additionalProperties": false
     }
   }

@@ -21,9 +21,9 @@ export default function Automation({zh,devices}:{zh:boolean,devices:{id:string,n
  <section><h3>{t("本机 AI 访问","Local AI access")}</h3>
  <select value={profile} onChange={e=>{P(e.target.value);installed("");B("");S(null);C([]);D("")}}>{Object.entries({happy:"Happy · Vibe",codex:"Codex",claude:"Claude Code",workbuddy:"WorkBuddy",cursor:"Cursor",custom:t("其他","Other")}).map(([x,label])=><option key={x} value={x}>{label}</option>)}</select>
  <label><input type="checkbox" checked={!!state?.enabled} onChange={e=>act("enable",{enabled:e.target.checked})}/>{t("启用本机 MCP（所有配置）","Enable MCP for all profiles")}</label>
- <button onClick={()=>{if(!state?.bound||confirm(t("原配置将失效，继续？","Invalidate previous key?")))act("bind")}}>{state?.bound?t("重置接入密钥","Rotate key"):t("生成接入配置","Create configuration")}</button>
- {config&&<><p>{t("配置含私密密钥，仅复制到受信任的本地客户端。","Private key included. Only copy to a trusted local client.")}</p><textarea readOnly value={config} onFocus={e=>e.target.select()}/><button onClick={()=>B("")}>{t("隐藏","Hide")}</button></>}</section>
- {profile==="happy"?<section><h3>Happy · Vibe</h3><p>{t("仅可调用专用口令授权的 Vibe 资源，不含桌面、文件、终端或映射权限。","Only Vibe resources explicitly shared by passcode are available.")}</p></section>:<>
+ {profile==="happy"?<button disabled={!state?.enabled} onClick={()=>act("launchHappy")}>{t("打开 Happy","Open Happy")}</button>:<button onClick={()=>{if(!state?.bound||confirm(t("原配置将失效，继续？","Invalidate previous key?")))act("bind")}}>{state?.bound?t("重置接入密钥","Rotate key"):t("生成接入配置","Create configuration")}</button>}
+ {profile!=="happy"&&config&&<><p>{t("配置含私密密钥，仅复制到受信任的本地客户端。","Private key included. Only copy to a trusted local client.")}</p><textarea readOnly value={config} onFocus={e=>e.target.select()}/><button onClick={()=>B("")}>{t("隐藏","Hide")}</button></>}</section>
+ {profile==="happy"?<section><h3>Happy · Vibe</h3><p>{t("从这里打开已验证的 Happy，自动使用当前账号和设备口令允许的 Vibe 项目。不会授予桌面、文件、终端或映射权限。","Open the verified Happy app here to use your account and passcode permissions for Vibe only.")}</p></section>:<>
  <section><h3>{t("安装和使用 Skill","Install and use the Skill")}</h3>
  <ol style={{lineHeight:1.8,paddingInlineStart:22}}>
  <li>{exporting?t("导出后，在技能管理中导入本地技能包。如需 ZIP，请压缩导出的文件夹，保留 SKILL.md 和子目录。","Export the folder and import it in Skills. If a ZIP is required, include SKILL.md and its subfolders."):t("安装到当前用户的技能目录。已有不同版本时将保留原文件。","Install for this user. Different existing files are preserved.")}

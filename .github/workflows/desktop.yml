@@ -24,6 +24,36 @@ jobs:
           path: release/skillto-n-vibe-linux-x64.tar.gz
           if-no-files-found: error
           retention-days: 7
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 65
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: node --test ../../crates/vibe/adapter/claude-offline.test.mjs
+      - run: cargo build --locked --release --manifest-path ../snv-mcp/Cargo.toml
+      - run: |
+          New-Item -ItemType Directory -Force src-tauri/binaries
+          Copy-Item ../snv-mcp/target/release/snv-mcp.exe src-tauri/binaries/snv-mcp-x86_64-pc-windows-msvc.exe
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- local_catalog package_identity owner_models
+      - run: npm run tauri -- build --bundles nsis
+        env:
+          SNV_HAPPY_PACKAGE_SHA256: ${{ vars.SNV_HAPPY_WINDOWS_SHA256 }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skillto-n-vibe-windows-x64
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 7
   mac:
     runs-on: macos-latest
     timeout-minutes: 65
@@ -48,7 +78,11 @@ jobs:
           cargo build --locked --release --manifest-path ../snv-mcp/Cargo.toml --target ${{ matrix.target }}
           mkdir -p src-tauri/binaries
           cp ../snv-mcp/target/${{ matrix.target }}/release/snv-mcp src-tauri/binaries/snv-mcp-${{ matrix.target }}
-      - run: npm run tauri build -- --target ${{ matrix.target }} --bundles dmg
+      - run: node --test ../../crates/vibe/adapter/claude-offline.test.mjs
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- local_catalog package_identity framework_aliases owner_models
+      - run: npm run tauri -- build --target ${{ matrix.target }} --bundles dmg
+        env:
+          SNV_HAPPY_PACKAGE_SHA256: ${{ vars.SNV_HAPPY_MACOS_SHA256 }}
       - uses: actions/upload-artifact@v4
         with:
           name: skillto-n-vibe-${{ matrix.target }}-adhoc

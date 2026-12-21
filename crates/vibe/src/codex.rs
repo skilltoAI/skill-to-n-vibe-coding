@@ -6,8 +6,9 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout, Command},
 };
 
-struct Rpc {
+pub(super) struct Rpc {
     _child: Child,
+    partial: Vec<u8>,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
 }
@@ -37,6 +38,8 @@ impl Rpc {
                 "features.image_generation=false"
             },
             "-c",
+            "features.shell_snapshot=false",
+            "-c",
             "features.hooks=false",
             "-c",
             "features.plugins=false",
@@ -60,6 +63,7 @@ impl Rpc {
         .stderr(Stdio::null());
         let mut child = cmd.spawn()?;
         let mut rpc = Self {
+            partial: vec![],
             input: child.stdin.take().unwrap(),
             output: BufReader::new(child.stdout.take().unwrap()),
             _child: child,
@@ -80,7 +84,7 @@ impl Rpc {
         Ok(())
     }
     async fn next(&mut self) -> Result<V> {
-        let mut line = Vec::new();
+        let line = &mut self.partial;
         loop {
             let b = self.output.fill_buf().await?;
             ensure!(!b.is_empty(), "OUTCOME_UNKNOWN");
@@ -95,7 +99,8 @@ impl Rpc {
                 break;
             }
         }
-        let msg: V = serde_json::from_slice(&line)?;
+        let msg: V = serde_json::from_slice(line)?;
+        line.clear();
         // No agent-initiated request can obtain authority through this adapter.
         if msg["method"].is_string() && !msg["id"].is_null() {
             self.send(json!({"id":msg["id"],"error":{"code":-32601,"message":"not permitted"}}))
@@ -316,6 +321,20 @@ pub async fn models(exe: &Path) -> Result<Vec<V>> {
     }).await?
 }
 
+async fn prepare<T>(
+    host: &Host,
+    id: &str,
+    stage: &str,
+    code: &'static str,
+    seconds: u64,
+    work: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    host.emit(id, json!({"type":"progress","stage":stage}))?;
+    tokio::time::timeout(Duration::from_secs(seconds), work)
+        .await
+        .context(code)?
+}
+
 pub(super) async fn run(
     host: &Host,
     id: &str,
@@ -325,12 +344,67 @@ pub(super) async fn run(
     prompt: &str,
     native: Option<String>,
 ) -> Result<()> {
-    let mut rpc = Rpc::open(exe).await?;
-    ensure!(rpc.signed_in().await?, "LOGIN_REQUIRED");
-    let cfg = rpc
-        .request(3, "config/read", json!({"cwd":cwd,"includeLayers":false}))
-        .await?;
-    let mut overrides = json!({"features.apps":false,"features.shell_tool":false,"features.unified_exec":false,"features.multi_agent":false,"features.image_generation":false,"web_search":"disabled"});
+    // macOS can block getcwd indefinitely while waiting for Documents access.
+    // Check under the provider identity without reading files or emitting paths.
+    #[cfg(target_os = "macos")]
+    {
+        let status = prepare(host, id, "codex_directory", "PROJECT_DIRECTORY_BLOCKED", 8, async {
+            Command::new("/bin/pwd").arg("-P").current_dir(cwd)
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .kill_on_drop(true).status().await.context("PROJECT_DIRECTORY_BLOCKED")
+        }).await?;
+        ensure!(status.success(), "PROJECT_DIRECTORY_BLOCKED");
+    }
+    let scope = {
+        let s = host.state.lock().unwrap();
+        s.db.query_row(
+            "SELECT g,coalesce(actor,'') FROM tasks LEFT JOIN task_actor ON task=id WHERE id=?",
+            [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )?
+    };
+    let cache_key = |tid: &str| hash(&json!([scope, tid, cwd, model]).to_string());
+    let cached = native
+        .as_deref()
+        .and_then(|n| host.pool.lock().unwrap().remove(&cache_key(n)))
+        .filter(|(t, _, _)| t.elapsed() < Duration::from_secs(300));
+    let mut proof = None;
+    let mut rpc = if let Some((_, rpc, session)) = cached {
+        proof = Some(session);
+        rpc
+    } else {
+        prepare(
+            host,
+            id,
+            "codex_init",
+            "CODEX_INIT_TIMEOUT",
+            15,
+            Rpc::open(exe),
+        )
+        .await?
+    };
+    ensure!(
+        prepare(
+            host,
+            id,
+            "codex_account",
+            "CODEX_ACCOUNT_TIMEOUT",
+            15,
+            rpc.signed_in()
+        )
+        .await?,
+        "LOGIN_REQUIRED"
+    );
+    let cfg = prepare(
+        host,
+        id,
+        "codex_config",
+        "CODEX_CONFIG_TIMEOUT",
+        15,
+        rpc.request(3, "config/read", json!({"cwd":cwd,"includeLayers":false})),
+    )
+    .await?;
+    let mut overrides = json!({"features.shell_snapshot":false,"features.apps":false,"features.shell_tool":false,"features.unified_exec":false,"features.multi_agent":false,"features.image_generation":false,"web_search":"disabled"});
     for name in cfg["config"]["mcp_servers"]
         .as_object()
         .into_iter()
@@ -351,7 +425,44 @@ pub(super) async fn run(
     } else {
         "thread/start"
     };
-    let session = rpc.request(4, method, params).await?;
+    let (stage, code) = if requested.is_some() {
+        ("codex_resume", "CODEX_RESUME_TIMEOUT")
+    } else {
+        ("codex_start", "CODEX_START_TIMEOUT")
+    };
+    if let Some(tid) = requested.as_deref() {
+        let info = prepare(
+            host,
+            id,
+            "codex_check",
+            code,
+            15,
+            rpc.request(
+                6,
+                "thread/read",
+                json!({"threadId":tid,"includeTurns":false}),
+            ),
+        )
+        .await?;
+        ensure!(
+            matches!(
+                info["thread"]["status"]["type"].as_str(),
+                Some("idle" | "notLoaded")
+            ),
+            "EXTERNAL_BUSY"
+        );
+        ensure!(
+            info["thread"]["id"] == tid
+                && Path::new(field(&info["thread"], "cwd")?).canonicalize()?
+                    == cwd.canonicalize()?,
+            "PERMISSION_DENIED"
+        );
+    }
+    let session = if let Some(proof) = proof {
+        proof
+    } else {
+        prepare(host, id, stage, code, 45, rpc.request(4, method, params)).await?
+    };
     ensure!(
         session["sandbox"]["type"] == "readOnly"
             && session["sandbox"]["networkAccess"] != true
@@ -368,12 +479,56 @@ pub(super) async fn run(
         requested.as_deref().is_none_or(|s| s == tid),
         "PERMISSION_DENIED"
     );
+    {
+        let mut s = host.state.lock().unwrap();
+        ensure!(s.jobs.contains_key(id), "AUTH_CHANGED");
+        let tx = s.db.transaction()?;
+        tx.execute("UPDATE tasks SET native=? WHERE id=?", params![tid, id])?;
+        tx.execute("UPDATE bindings_v2 SET native=? WHERE ref=(SELECT ref FROM deliveries_v2 WHERE task=?) AND native IS NULL",params![tid,id])?;
+        v2::phase(&tx, id, "submitting")?;
+        tx.commit()?;
+    }
+    let start=rpc.request(5,"turn/start",json!({"threadId":tid,"input":[{"type":"text","text":prompt}],"sandboxPolicy":{"type":"readOnly","networkAccess":false},"approvalPolicy":"untrusted","approvalsReviewer":"user"})).await.context("SUBMISSION_UNKNOWN")?;
+    let turn = field(&start["turn"], "id").context("SUBMISSION_UNKNOWN")?;
+    {
+        let s = host.state.lock().unwrap();
+        ensure!(s.jobs.contains_key(id), "AUTH_CHANGED");
+        s.db.execute(
+            "UPDATE deliveries_v2 SET turn=? WHERE task=?",
+            params![turn, id],
+        )?;
+        v2::phase(&s.db, id, "submitted")?;
+    }
     host.started(id, tid)?;
-    let start=rpc.request(5,"turn/start",json!({"threadId":tid,"input":[{"type":"text","text":prompt}],"sandboxPolicy":{"type":"readOnly","networkAccess":false},"approvalPolicy":"untrusted","approvalsReviewer":"user"})).await?;
-    let turn = field(&start["turn"], "id")?;
+    let (tx, mut corrections) = tokio::sync::mpsc::channel::<v2::Correction>(8);
+    host.state
+        .lock()
+        .unwrap()
+        .steering
+        .insert(id.to_owned(), tx);
+    let mut pending: HashMap<i64, tokio::sync::oneshot::Sender<bool>> = HashMap::new();
+    let mut next_id = 100;
     let mut emitted = false;
     loop {
-        let msg = rpc.next().await?;
+        let msg = tokio::select! {
+            incoming=rpc.next()=>incoming.context("SUBMISSION_UNKNOWN")?,
+            Some(c)=corrections.recv()=>{
+                {
+                    let s=host.state.lock().unwrap();
+                    if !s.jobs.contains_key(&c.id)||!s.jobs.contains_key(id){continue}
+                    v2::phase(&s.db,&c.id,"submitting")?;
+                }
+                next_id+=1;
+                rpc.send(json!({"id":next_id,"method":"turn/steer","params":{"threadId":tid,"expectedTurnId":turn,"input":[{"type":"text","text":c.prompt}]}})).await.context("SUBMISSION_UNKNOWN")?;
+                pending.insert(next_id,c.reply);continue
+            }
+        };
+        if let Some(k) = msg["id"].as_i64()
+            && let Some(sender) = pending.remove(&k)
+        {
+            let _ = sender.send(msg["error"].is_null() && msg["result"]["turnId"] == turn);
+            continue;
+        }
         let p = &msg["params"];
         if p["threadId"] != tid {
             continue;
@@ -404,6 +559,14 @@ pub(super) async fn run(
             }
             "turn/completed" if p["turn"]["id"] == turn => {
                 ensure!(p["turn"]["status"] == "completed", "PROVIDER_FAILED");
+                let mut pool = host.pool.lock().unwrap();
+                pool.retain(|_, (t, _, _)| t.elapsed() < Duration::from_secs(300));
+                if pending.is_empty()
+                    && pool.len() < 8
+                    && host.state.lock().unwrap().jobs.contains_key(id)
+                {
+                    pool.insert(cache_key(tid),(tokio::time::Instant::now(),rpc,json!({"thread":{"id":tid},"cwd":session["cwd"],"model":session["model"],"approvalPolicy":session["approvalPolicy"],"sandbox":session["sandbox"]})));
+                }
                 return Ok(());
             }
             "error" if p["willRetry"] != true => bail!("PROVIDER_FAILED"),
@@ -438,7 +601,7 @@ pub(super) async fn generate(
             && cfg["config"]["openai_base_url"].is_null(),
         "UNSUPPORTED"
     );
-    let mut config = json!({"features.apps":false,"features.shell_tool":false,"features.unified_exec":false,
+    let mut config = json!({"features.shell_snapshot":false,"features.apps":false,"features.shell_tool":false,"features.unified_exec":false,
         "features.multi_agent":false,"features.image_generation":true,"features.hooks":false,"features.plugins":false,
         "features.memories":false,"web_search":"disabled","notify":[]});
     for group in ["mcp_servers", "plugins"] {
@@ -482,7 +645,7 @@ pub(super) async fn generate(
     let mut image = None;
     let mut active = None;
     loop {
-        let msg = rpc.next().await?;
+        let msg = rpc.next().await.context("SUBMISSION_UNKNOWN")?;
         let p = &msg["params"];
         if p["threadId"] != tid {
             continue;
@@ -568,4 +731,45 @@ pub(super) async fn history(exe: &Path, tid: &str, cwd: &Path) -> Result<Vec<V>>
         }
     }
     Ok(rows)
+}
+
+#[tokio::test]
+async fn stalled_resume_is_definite_before_turn() -> Result<()> {
+    let host = Host::open(Path::new(":memory:"), PathBuf::new())?;
+    let job = tokio::spawn(std::future::pending::<()>());
+    {
+        let mut s = host.state.lock().unwrap();
+        s.db.execute(
+            "INSERT INTO tasks VALUES('task','g','p','s',1,'fp','queued')",
+            [],
+        )?;
+        s.jobs.insert("task".into(), job.abort_handle());
+    }
+    let error = prepare(
+        &host,
+        "task",
+        "codex_resume",
+        "CODEX_RESUME_TIMEOUT",
+        0,
+        std::future::pending::<Result<()>>(),
+    )
+    .await
+    .unwrap_err();
+    let code = public_failure(&error);
+    assert_eq!(code, "CODEX_RESUME_TIMEOUT");
+    Host::finish(
+        &mut host.state.lock().unwrap(),
+        "task",
+        "failed",
+        None,
+        Some(code),
+    )?;
+    let args = json!({"taskId":"task","afterSeq":0});
+    let events = host.task("g", "events", &args)?;
+    assert_eq!(events["items"][0]["stage"], "codex_resume");
+    assert_eq!(events["items"][1]["errorCode"], code);
+    assert_eq!(host.task("g", "status", &args)?["errorCode"], code);
+    assert_eq!(events["state"], "failed");
+    job.abort();
+    Ok(())
 }

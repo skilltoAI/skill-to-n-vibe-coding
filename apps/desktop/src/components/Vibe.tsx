@@ -182,8 +182,8 @@ export function Models({
             !window.confirm(
               t(
                 zh,
-                "仅批准本次 Claude SDK 模型枚举？",
-                "Allow this one Claude SDK model query?",
+                "只查一次 Claude 模型，不发送对话。Mac 会更新已配置的同账号设备模型清单，口令权限不变。继续吗？",
+                "Query Claude models once without sending a message? On Mac this updates the configured same-account device list. Passcode permissions stay unchanged.",
               ),
             )
           )
@@ -203,7 +203,7 @@ export function Models({
           ? "…"
           : failed
             ? t(zh, "读取失败，重新授权", "Unavailable. Authorize retry")
-            : t(zh, "授权读取 Claude 模型", "Authorize Claude model query")}
+            : t(zh, "单次查询 Claude 模型", "Query Claude models once")}
       </button>
     );
   if (failed || models?.length === 0)
@@ -298,7 +298,7 @@ export function VibeEditor({value,change,zh}:{value:Scope;change:(s:Scope)=>void
   const update=(xs:Scope[])=>change({...xs[0],extra:xs.slice(1)});
   const ids=Object.keys(names);
   return <div className="vb-editor">
-    <small>{t(zh,"持此口令可管理所选项目及其全部已有和新增会话。新增工具、模型和项目需另选。","Passcode holders can manage all current and future sessions in selected projects. New tools, models and projects require selection.")}</small>
+    <small>{t(zh,"此口令仅包含勾选的项目及其已有和新增会话，能力以工具支持为准。Claude 每次发送仍需批准。新增工具、模型和项目需另选。","Only checked projects and their sessions are included. Claude requires approval for every turn. Select new tools, models and projects separately.")}</small>
     <div className="nvrow">
       <label><input type="checkbox" checked={all.length===ids.length} onChange={e=>update(e.target.checked?ids.map(id=>all.find(x=>x.toolId===id)??{...blank(),toolId:id}):[{...blank(),toolId:""}])}/>{t(zh,"全选工具","All tools")} · {all.length}/{ids.length}</label>
       {ids.map(id=><label key={id}><input type="checkbox" checked={all.some(x=>x.toolId===id)} onChange={e=>update(e.target.checked?[...all,{...blank(),toolId:id}]:all.length===1?[{...blank(),toolId:""}]:all.filter(x=>x.toolId!==id))}/>{names[id]}</label>)}
@@ -312,7 +312,6 @@ export function useCatalog(self: string, enabled: boolean, version: string) {
   const [data, set] = useState<Device[]>([]);
   useEffect(() => {
     let alive = true;
-    let timer: number;
     set([]);
     if (!self || !enabled) return;
     const refresh = async () => {
@@ -321,14 +320,12 @@ export function useCatalog(self: string, enabled: boolean, version: string) {
         if (alive) set(result.devices);
       } catch {
         if (alive) set([]);
-      } finally {
-        if (alive) timer = window.setTimeout(refresh, 10000);
+
       }
     };
     void refresh();
     return () => {
       alive = false;
-      clearTimeout(timer);
     };
   }, [self, enabled, version]);
   return data;

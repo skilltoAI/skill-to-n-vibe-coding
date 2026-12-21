@@ -1,11 +1,25 @@
 # Happy ↔ skillto-n-vibe / V1
 
+新增九项工具见 [V2 增量契约](vibe-v2.md)。本文保留原十项接口定义。
+
+## Claude 项目级模型约束
+
+同账号原生项目和临时项目共用已有设备 grantId，会话继承项目 modelIds 与 actions。已单独获批的同账号设备对可使用 scope=owner-native-projects 的模型，此时模型不受临时目录限制，项目本身仍可标为 temporary。口令只显示提供端明确勾选的项目和模型。Claude 项目项返回 modelIds、actions、readOnly、temporary。客户端用项目 modelIds 过滤工具模型，空数组表示只读，不能回退到工具全部模型。按项目 actions 与设备、工具授权取交集。临时模型带 temporary=true、projectIds、expiresAt（毫秒）及 evidence=supportedModels，仅匹配列表内的 projectId 可选。无临时项目授权时不附加测试模型。模型列表来自已确认的发现结果，不代表实时登录或推理成功。旧端缺少项目字段时仍按原接口处理，提供端独立检查项目范围。
+
+## 本机目录与文本派发（Windows / macOS 受管 Happy 0.3.5）
+
+- `snv_vibe_catalog({"local":true})` 仅返回本机，原 `{}` 仍仅取远端。两次请求分开，Happy 可独立渲染本机。设备为实际九位 deviceId，grantId 为 `local`，revision 按登录会话生成。首次或手动更新另传 refresh=initial 或 manual。没有可用模型时设备带 `local:true, route:"local", readOnly:true, online:true`，工具带 `models:[], actions:["titles","path"]`。无需可调用模型。
+- `snv_vibe_projects` 传目录三元组、`local:true`、toolId（支持 *），`snv_vibe_sessions` 另传原 toolId 和 projectId。子请求使用 grantId=local 即可路由，允许省略 local 标志。两者可带 query / cursor，每页 5 条，nextCursor 为空时结束。项目和会话 ID 为不透明值。只列目录、标题、更新时间，不开放历史正文或管理。
+- 有本地模型候选时按工具和行标记 readOnly=false、modelIds，工具 protocol 返回 localCreate=true、acceptanceEvidence=true、dispatch=false、subscribe=false。snv_vibe_create 传 deviceId、grantId=local、revision、toolId、projectId、可选 sessionId、modelId、requestId、prompt。仅文本。status、events、cancel 使用三元组与 taskId，events 传 afterSeq，reconcile 可传原 requestId。与远端共用受理、状态和事件格式，未知不重发。
+- Codex 仅从本机缓存读取可见 slug，非在线探测。Claude 依赖本机已确认的清单和适配器，沿用提供端审批。Antigravity 只读。启动后同一登录可恢复本机 Codex 路由，升级首次须刷新。模型自身可能联网，不经其他设备。
+- 禁止在本机请求失败时回落到远端。旧绑定无此权限。未部署新版时应保留原有远端功能。
+
 ## 2.4.0 覆盖规则
 
 配对 v3 的 revision 为每台接收设备独立的不透明版本。即便重复使用相同口令，也必须按 catalog 当前值传入。不能从 grantId 推导。配对变化后清空选择并重新获取目录，不重放旧任务。 下文不一致的授权约束仅适用于旧版。
 
 
-联调规范，功能以实际返回为准。启动 `snv-mcp --stdio --profile happy`，通过子进程环境传 SNV_BINDING（64 位本机绑定密钥，只由用户绑定，不放 argv、聊天、日志）。保留以下九个 V1 工具，支持管理的版本另有 [snv_vibe_manage](vibe-crud.md)。MCP initialize、tools/list、tools/call，逐行 JSON-RPC。优先读 result.structuredContent，回退 JSON.parse(result.content[0].text)。不要把目录或历史自动注入模型上下文。
+联调规范，功能以实际返回为准。启动 `snv-mcp --stdio --profile happy`，Windows 受管版从「AI 授权 → Happy · Vibe → 打开 Happy」启动。主进程接收 SNV_HAPPY_SESSION 后立即从进程环境移除，仅传给上级目录的 snv-mcp.exe，禁止传给渲染进程、命令行、配置或日志。缺少 SNV_BINDING 且非实验模式时才可走受管路径。显式 SNV_BINDING 继续走旧绑定，失败不降级。保留以下九个 V1 工具，支持管理的版本另有 [snv_vibe_manage](vibe-crud.md)。MCP initialize、tools/list、tools/call，逐行 JSON-RPC。优先读 result.structuredContent，回退 JSON.parse(result.content[0].text)。不要把目录或历史自动注入模型上下文。
 
 成功与失败外层如下。下文返回仅列 data。每次可带 requestId（字符串，至多 128 字节）。所有时间均为 Unix 毫秒。
 ```json
@@ -50,6 +64,10 @@
 {"items":[{"seq":1,"type":"state","state":"running"},{"seq":2,"type":"text","text":"你好"},{"seq":3,"type":"state","state":"completed"}],"state":"completed","sessionId":"s1","more":false}
 ```
 等待审批时 type=progress、stage=awaiting_approval。一次性令牌只在提供端本机可见。90 秒超时或拒绝后记录 denied 并使任务失败，批准记录 approved。收到 image_generation 表示已进入图片生成。未知事件跳过并推进游标。
+
+Codex 文本任务按序发送 progress。codex_init、codex_account、codex_config 分别限 15 秒，codex_resume 或 codex_start 限 45 秒。codex_turn 表示准备发送，不证明已收到回复。前五个阶段超时在 turn/start 之前终止，按顺序对应 CODEX_INIT_TIMEOUT、CODEX_ACCOUNT_TIMEOUT、CODEX_CONFIG_TIMEOUT、CODEX_RESUME_TIMEOUT、CODEX_START_TIMEOUT。任务失败后不重发。审批仍为 90 秒，超时 APPROVAL_TIMEOUT，拒绝 APPROVAL_DENIED。任务总时限 300 秒，届时为 unknown / TASK_TIMEOUT，保持会话互斥。
+
+status、events 顶层和末条 state 事件可带 errorCode。其他公开码有 LOGIN_REQUIRED、UNSUPPORTED、PERMISSION_DENIED、RESPONSE_TOO_LARGE、PROVIDER_FAILED。仅返回白名单码，不传原始异常。旧版无错误码的 denied 无法区分超时与拒绝。更正事件可带 correction=true 和 submitted=false，保留旧事件，按 seq 取最新状态，不自动重新调用。
 - snv_vibe_history 三元组 + toolId、projectId、sessionId，选填 cursor。需 history 授权。返回 `{"items":[{"role":"assistant","text":"你好","updatedAt":1797672000000}],"nextCursor":null}`。
 - snv_vibe_artifacts 三元组 + taskId。返回 `{"items":[{"artifactId":"a1","name":"output.png","mime":"image/png","size":123}]}`。另传 artifactId 和 offset（字节，起始 0）取块，返回 `{"base64":"…","nextOffset":null}`。禁止直接打开 HTML 或拼接提供端路径。
 
@@ -77,7 +95,7 @@
 
 ## SDK 隔离失败
 
-Claude 适配器只接收经本机批准的单轮。SDK 初始化时 plugins、tools、mcp_servers 必须是明确的空数组。收到插件、工具、MCP 或无法确认隔离时，分别返回 CLAUDE_PLUGINS_ACTIVE、CLAUDE_TOOLS_ACTIVE、CLAUDE_MCP_ACTIVE、CLAUDE_ISOLATION_UNVERIFIED。事件在终态 failed 之前记录，不传插件名称与内容。初始化消息可能晚于任务提交，拒绝回传无法证明供应商尚未执行。收到错误后不要自动重试。
+Claude 适配器只接收通过提供端策略核验的单轮。SDK 初始化时 tools、mcp_servers 必须是明确的空数组，plugins 仅接受[规范](规范/MCP与AI自动化规范.md)限定的官方安全与隐私组合或其他运行时的空数组。文本在成功终态后释放。收到异常插件、工具、MCP 或无法确认隔离时，分别返回 CLAUDE_PLUGINS_ACTIVE、CLAUDE_TOOLS_ACTIVE、CLAUDE_MCP_ACTIVE、CLAUDE_ISOLATION_UNVERIFIED。事件在终态 failed 之前记录，不传插件名称与内容。初始化消息可能晚于任务提交，拒绝回传无法证明供应商尚未执行。收到错误后不要自动重试。
 
 ```json
 {"items":[{"seq":4,"type":"error","code":"CLAUDE_PLUGINS_ACTIVE","retryable":false},{"seq":5,"type":"state","state":"failed"}],"state":"failed","more":false}
@@ -87,3 +105,15 @@ Claude 适配器只接收经本机批准的单轮。SDK 初始化时 plugins、t
 
 ## 错误
 INVALID_ARGUMENT、BINDING_REQUIRED、CLIENT_NOT_RUNNING、LOGIN_REQUIRED、MCP_DISABLED、DEVICE_UNAVAILABLE、AUTH_CHANGED、PERMISSION_DENIED、UNSUPPORTED、SESSION_BUSY、OUTCOME_UNKNOWN、IDEMPOTENCY_CONFLICT。未支持的操作必须返回错误，不模拟成功。权限错误立即清空相关缓存。连接失败不自动切中继。结果未知仅允许同 requestId 原样核对，不新建请求。
+
+### 同账号 Claude 文本策略
+
+catalog 的 tools[].models[] 中 mode=agent、capabilities=["text"]、available=true、textApproval=owner_auto 仅表示当前同账号授权内普通文本 create 可省略逐轮确认。若存在 projectIds 则须包含目标项目。续聊传 sessionId，协作仍通过 create。口令、离线或旧包缺字段保留审核。请求不得传策略字段。服务端按实时授权判定并记录 approved / source=owner_auto。
+
+### 2026-12-20 文稿和初始化
+
+Mac Codex 在提交前进入 codex_directory，8 秒内无法获取当前目录则以 PROJECT_DIRECTORY_BLOCKED 失败，核对提供端文件夹权限。CLAUDE_ISOLATION_UNVERIFIED 禁止回传，不能推断未推理或自动重发。
+
+## 2026-12-20 受管 Happy 0.3.0
+
+[项目快照及热续聊](vibe-v3.md) 覆盖旧的自动重扫、会话许可与发送规则。未声明能力时不得推断支持，未知投递不得重试。

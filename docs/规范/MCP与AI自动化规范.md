@@ -1,10 +1,16 @@
 # MCP 与 AI 自动化规范
 
+> 2026-12-20 现行补充，详见[项目快照契约](../vibe-v3.md)。受管 Happy 通过 presence 获取账号设备分区。目录仅首次和手动同步。requireOwnerAuto 未满足必须拒绝。错误关联业务 requestId。Windows 在启动 stdio 读取前验证输入和输出管道同属一个非零进程并固定 PID。每次 IPC 仍核验助手路径、受管父进程、当前会话与凭据证明。禁止在已有阻塞读的管道上再次查询归属。Claude 的 ui_invalidate 仅接受 type、subtype、uuid、session_id、written_at、event 组成的通知外壳并整体丢弃。必须等待有效 init，tools、mcp_servers 均为明确空数组。plugins 按下文固定组合或原零插件路径核验。
+
+
+> 现行账号、设备与授权规则统一见[总规范正文](../../技术规范.md#账号设备与权限统一规则)。下文仅补充实现和版本演进。与现行规则不一致的旧版说明不得作为新请求的授权依据。
+
+
 ## 2.4.0 现行规则（2026-12-20）
 
 Happy 以 deviceId、grantId、revision 校验每次请求。重新配对后重新读取目录。项目内所有会话动态查询，Codex 支持改名、隐藏、归档、恢复及解除共享。Claude 模型枚举与推理仍需显式审核，工具全选不触发查询。MCP 自动化许可独立。
 
-与下文旧版本冲突处以本节为准。[迁移与验证](../verification/vibe/access-240.md)
+与历史条款冲突时以总规范的统一规则为准。[迁移与验证](../verification/vibe/access-240.md)
 
 
 ## 2026-12-20 · 2.3.0 适配器
@@ -17,13 +23,13 @@ Happy 保留 V1 九项工具，新增 [snv_vibe_manage](../vibe-crud.md)。按�
 
 [返回技术规范](../../技术规范.md) · 唤醒词 MCP、Skill、snv_、AI 助手、控制权、端口映射、本地vibe、Antigravity、本地模型。
 
-## 2026-12-19 · 本机Vibe 与独立授权
+## 历史记录 · 2026-12-19 本机Vibe 与独立授权
 
 仅 snv-mcp --stdio --profile happy 提供 [9 项 Vibe 操作](../vibe-contract.md)。不沿用 13 项自动化权限，其他配置也不能调用 Vibe。仅显式授权资源可经此接口查询，原始 localVibe 和 vibeHistory 响应仍仅限本机。Codex 通过 App Server 读取账号与模型，执行仅限只读文本任务，工具审批请求拒绝。
 
-Claude 本机扫描只做本地文件与包发现，禁止自动启动 CLI 或 SDK。模型查询需在本机单次确认，任务逐次批准，允许续聊时才持久化并可指定原生会话，不支持全文历史。Antigravity 的独立探测使用 ACP initialize 和 agy models，仅供列举，拒绝任务。仅 Codex 的独立模型 codex:image_generation 可在提供方明确支持后进入内建生图链路。纯文本会话保持关闭生图。内联 PNG 通过 artifacts 取回，视频、本地模型、独立平台和旧实验端点禁用。多工具时以 tools[].actions 为准，设备动作并集仅用于概览。
+Claude 本机扫描只做本地文件与包发现，禁止自动启动 CLI 或 SDK。模型查询需在本机单次确认，除指定同账号设备对的普通文本外任务逐次批准，允许续聊时才持久化并可指定原生会话，不支持全文历史。Antigravity 的独立探测使用 ACP initialize 和 agy models，仅供列举，拒绝任务。仅 Codex 的独立模型 codex:image_generation 可在提供方明确支持后进入内建生图链路。纯文本会话保持关闭生图。内联 PNG 通过 artifacts 取回，视频、本地模型、独立平台和旧实验端点禁用。多工具时以 tools[].actions 为准，设备动作并集仅用于概览。
 
-Claude 适配器请求禁用插件、工具、MCP、自定义设置与业务重试，并检查 init 的三份清单。只有三个数组全部显式为空才允许回传。插件非空返回 CLAUDE_PLUGINS_ACTIVE。清单缺失、会话不匹配或初始化前出现正文均拒绝。失败事件 retryable=false，提供端显示错误，禁止自动重试或向接收端透出插件信息。该保护发生在 SDK 初始化通知阶段，不能据此推断模型未执行。
+Claude 适配器请求禁用外部插件、工具、MCP、用户和项目设置与业务重试，并检查 init 的三份清单。三个数组均须显式提供。除本文核验的官方组合外，插件非空返回 CLAUDE_PLUGINS_ACTIVE。清单缺失、会话不匹配或初始化前出现正文均拒绝。失败事件 retryable=false，提供端显示错误，禁止自动重试或向接收端透出插件信息。该保护发生在 SDK 初始化通知阶段，不能据此推断模型未执行。
 
 ## 本地vibe
 
@@ -57,3 +63,58 @@ Codex、Claude Code、Cursor 提供用户级 Skill 安装。WorkBuddy 与其他�
 ## 2.2 · MCP与AI自动化
 
 snv_devices 与 snv_capabilities 分别展示本机 permissions、口令范围 credentialScopes 和交集 effectivePermissions。snv_mapping 接受 servicePort、entryPort、protocol 和可选 web。both 返回两条独立规则，旧 serviceId 与 servicePort 互斥。执行时还须验证端口、方向、持久化授权、会员和设备状态。映射监听成功不代表应用可达。禁止 MCP 获取或复制口令。
+
+
+### 2026-12-20 受管 Happy 启动
+
+受管 Happy 只允许 happy profile 的 snv_vibe_*。启动前校验冻结包，Windows 客户端核对命名管道客户端进程路径，配套 MCP 由标准输入输出管道核对 Happy PID。进程内随机凭据配合原有挑战应答，绑定存活子进程与当前账号。禁用、退出或切换账号失效。拒绝未受管调用，不轮换旧绑定。
+
+
+### 2026-12-20 Mac 空白项目联测
+
+Claude 适配器须与提供端内置脚本字节一致，模型通过用户批准的单次 supportedModels 枚举获取。临时联测使用本机私有的 approved-workspace.json 保存该次返回的 Haiku 条目。仅在已认证同账号连接上按提供端与接收端匹配，合并在公共缓存读取之后，不自动重新枚举。无插件、工具、MCP 和附加系统提示，SDK 内部系统信息不可逐字预审。每轮仍需提供端单次审批。
+
+
+### 2026-12-21 本机目录与协作
+
+受管本机文本经 IPC 直接调用 Host，使用本机目录路由，不调用对端或建立设备连接。仅开放接口契约列出的五项任务操作。
+
+Windows 受管 Happy 的三个目录工具支持 local=true，详见 docs/vibe-contract.md。本机 IPC 在分派远端之前识别本机请求。不调用 CLI、模型、设备连接或映射。无模型时按已有索引列出项目。禁止返回正文、密钥和原生会话 ID。
+
+
+### 2026-12-20 同账号项目与受管包
+
+同账号原生项目按设备授权列出。已批准的模型清单在提供端按设备对读取，禁止导入口令候选缓存。临时条目以项目编号限制，提供端核验模型和项目，模型为空时保留目录。Mac 本机的单次查询按钮只发起一次新的模型发现，不代表远端项目已经获准调用。保留提供端每次审批。
+
+
+### 2026-12-20 任务恢复与审批
+
+Codex 文本准备阶段关闭 shell_snapshot，按 [Vibe 契约](../vibe-contract.md) 报送 progress 和 errorCode。不得用界面解除暂停替代提供端判定，不得自动重发。审批拒绝和超时分别回报，原始异常仅允许脱敏为白名单码。
+
+
+### 2026-12-20 Vibe V2
+
+受管 Happy 保留 V1 十项，增加 [V2 九项](../vibe-v2.md)。通过 tools/list 与提供端 capabilities 同时确认能力，禁止用桌面显示版本替代能力协商。修正须核对原生 turnId，批准前不得提交，Claude 不参加本次自动验证。
+
+
+### 2026-12-20 预授权和耗时
+
+限同账号已校验的提供端私有两轮预授权。只认与两条原文完全相同的 UTF-8 摘要。接收端不得附加材料、模型枚举或自动重试。其他情况仍须审批。受管管道隔离目录读、浏览、控制和任务状态，写入超时只查账。
+
+### 2026-12-20 同账号文本审批更新
+
+前述两句临时策略不再限制已启用免审的设备对。仅限提供端已配置的同账号有向设备对，Claude 已授权普通文本新建、续聊和协作消息免逐轮审批。每次请求复核 ownerLinks、提供端私有策略绑定的设备对与授权 ID、项目、模型及动作。口令、其他设备、模型枚举和高风险操作沿用原审批，隔离与撤权不变。
+
+### 2026-12-20 文稿和初始化
+
+system/ui_invalidate、status、session_state_changed 只在无内容且不含工具、插件或 MCP 字段时可在 init 前丢弃。不得当作 init，不降低三项清单校验、会话一致性和工具拦截要求。隔离失败只说明回传被阻断，SDK 可能已发出请求，禁止重投。
+
+### 2026-12-20 Claude 官方组件兼容
+
+仅 macOS 文本 create 及同会话 resume，真实路径 ~/.local/share/claude/versions/2.1.346，校验文件归属、写权限、Apple 信任链、Anthropic 团队 Q6L2SF6YDW、标识 com.anthropic.claude-code 和 CLI、SDK 入口双 SHA-256（见 claude.mjs）。发现指定受管配置路径、指纹不符或验签失败，拒绝该路径。其他运行时只接受空插件清单。版本变化必须重验，不能按项目名、插件名或接收端参数放行。
+
+使用原订阅，初始化回执先核验第一方、订阅标记、无外部密钥来源和空代理、命令。实际 init 还须核验版本、来源、dontAsk、空技能、代理、附加目录、斜杠命令，且 plugins 恰含 cc-plugin-sec-default 和 cc-plugin-privacy 各一次。每项仅 name、path=builtin、source=名称@builtin。缺失、多余、重复及伪造字段均拒绝。仅在当前进程禁用 agents-md、plugin-authoring、verbs 三个附加组件，保留安全及隐私组件。禁用附件、内建代理、技能、项目指令与斜杠命令。保持 safe-mode、空设置来源、空工具、严格空 MCP、工具请求拒绝。不开 bare，不改用户配置。不开全局钩子总开关，订阅钩子事件并阻断异常回传。检测到钩子、插件错误、工具事件、MCP 或会话不符，丢弃缓冲区。初始化回执不能独立证明隔离，事件拦截也不能证明供应商尚未执行。收到成功 result 后才释放文本，禁止自动重投。
+
+2026-12-21　Claude 手动查询必须经本机确认，仅调用一次 supportedModels。macOS 仅已有 owner-models.json 且提供设备、同账号接收设备、ownerLinks、入站权限与会话复核通过时，原子替换该设备对清单。拒绝重复或无依据条目。禁止按名称猜测可用性，不自动探测。Happy 仅在首次连接或手动刷新更新。临时工作区 Haiku 限制不得套用到同账号原生项目。
+
+2026-12-21　macOS 受管 Happy 使用 Unix 套接字对端 UID、PID 与 proc_pidpath 核验同目录 snv-mcp，另核验存活 Happy 父进程与一次启动凭据。不得将 macOS 的准入退化成仅检查进程名称。Windows 管道校验保持不变。

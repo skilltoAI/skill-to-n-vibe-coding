@@ -93,7 +93,7 @@ impl Adapter {
                         id,
                         json!({"type":"error","code":code,"retryable":false}),
                     )?;
-                    bail!("PERMISSION_DENIED")
+                    bail!(code)
                 }
                 Some("started") if !started => {
                     let tid = field(&v, "id")?;

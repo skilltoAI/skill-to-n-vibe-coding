@@ -187,6 +187,7 @@ fn grant(t: &Ticket, out: bool) -> Result<String> {
     )))
 }
 fn close_all() {
+    automation::happy::clear();
     let mut c = CLIENT.lock().unwrap();
     c.generation += 1;
     for (_, job) in c.active.drain() {
@@ -780,7 +781,12 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
             let models = vibe_client::models(tool).await?;
             ensure!(session == local_vibe_session()?, "AUTH_CHANGED");
             if tool == "claude" {
-                let me = auth()?.session["id"].clone();
+                let c=CLIENT.lock().unwrap();
+                let a=c.auth.as_ref().context("LOGIN_REQUIRED")?;
+                ensure!(a.session["token"]==session,"AUTH_CHANGED");
+                let me = a.session["id"].clone();
+                #[cfg(target_os="macos")]
+                vibe_client::persist_models(&c,&me,&models)?;
                 *vibe_client::CLAUDE_LIST.lock().unwrap() = Some((me, models.clone()));
             }
             Ok(json!(models))

@@ -15,7 +15,8 @@ fn request(s: &V, op: &str) -> V {
 }
 async fn fail(h: &Arc<Host>, s: &V, op: &str, a: &V, expected: &str) {
     let err = h.wire(s, &json!({"op":op,"args":a})).await;
-    assert_eq!(err, json!({"error":expected}));
+    assert_eq!(err["error"], expected);
+    if matches!(op,"dispatch"|"create"){assert_eq!(err["acceptance"],"rejected");}
 }
 #[tokio::test]
 async fn project_cas_replay_and_tombstone() -> Result<()> {
@@ -67,7 +68,7 @@ async fn folder_refs_are_scoped_one_use_and_expire() -> Result<()> {
     let mut s = scope(&d, "a");
     let mut folders = vec![];
     for i in 0..7 {
-        let path = d.path().join(format!("folder-{i}"));
+        let path = d.path().canonicalize()?.join(format!("folder-{i}"));
         std::fs::create_dir(&path)?;
         folders.push(json!({"path":path,"canonical":path.canonicalize()?,"seed":network::nonce(),"expiresAt":(now()+300)*1000}));
     }
