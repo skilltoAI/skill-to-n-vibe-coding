@@ -1,5 +1,9 @@
 # MCP 与 AI 自动化规范
 
+## 2.4.1 · 网络升级配套
+
+桌面与捆绑 snv-mcp 的清单和锁文件采用同一版本 2.4.1。网络层变更不增加工具权限，不因失败自动换线或重放命令。旧连接切换后重新查询设备和会话状态。
+
 > 2026-12-20 现行补充，详见[项目快照契约](../vibe-v3.md)。受管 Happy 通过 presence 获取账号设备分区。目录仅首次和手动同步。requireOwnerAuto 未满足必须拒绝。错误关联业务 requestId。Windows 在启动 stdio 读取前验证输入和输出管道同属一个非零进程并固定 PID。每次 IPC 仍核验助手路径、受管父进程、当前会话与凭据证明。禁止在已有阻塞读的管道上再次查询归属。Claude 的 ui_invalidate 仅接受 type、subtype、uuid、session_id、written_at、event 组成的通知外壳并整体丢弃。必须等待有效 init，tools、mcp_servers 均为明确空数组。plugins 按下文固定组合或原零插件路径核验。
 
 

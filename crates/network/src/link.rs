@@ -33,6 +33,10 @@ pub fn endpoint(bind: SocketAddr) -> Result<(Endpoint, String)> {
     Ok((ep, der))
 }
 fn identity(bind: SocketAddr) -> Result<(Endpoint, String, Vec<u8>)> {
+    socket_identity(std::net::UdpSocket::bind(bind)?)
+}
+fn socket_identity(socket: std::net::UdpSocket) -> Result<(Endpoint, String, Vec<u8>)> {
+    socket.set_nonblocking(true)?;
     let cert = rcgen::generate_simple_self_signed(vec!["snv.local".into()])?;
     let der = cert.cert.der().clone();
     let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
@@ -45,7 +49,12 @@ fn identity(bind: SocketAddr) -> Result<(Endpoint, String, Vec<u8>)> {
         .initial_rtt(Duration::from_millis(150));
     server.transport_config(cfg);
     Ok((
-        Endpoint::server(server, bind)?,
+        Endpoint::new(
+            Default::default(),
+            Some(server),
+            socket,
+            Arc::new(quinn::TokioRuntime),
+        )?,
         hex::encode(der),
         cert.signing_key.serialize_der(),
     ))
@@ -94,14 +103,14 @@ fn peer_tls(
 }
 async fn accept_peer(
     ep: &Endpoint,
-    target: SocketAddr,
+    legacy_target: Option<SocketAddr>,
     strict: Arc<quinn::ServerConfig>,
     peer: &str,
 ) -> Result<Connection> {
     let expected = hex::decode(peer)?;
     loop {
         let incoming = ep.accept().await.context("endpoint stopped")?;
-        if incoming.remote_address().ip() == target.ip() {
+        if legacy_target.is_some_and(|target| incoming.remote_address().ip() == target.ip()) {
             return Ok(incoming.await?);
         }
         let Ok(handshake) = incoming.accept_with(strict.clone()) else {
@@ -130,6 +139,10 @@ pub struct Join {
     pub local: SocketAddr,
     #[serde(default)]
     pub bidirectional: bool,
+    #[serde(default)]
+    pub punch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan: Option<Vec<std::net::Ipv4Addr>>,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Pair {
@@ -139,8 +152,14 @@ pub struct Pair {
     pub direct: bool,
     #[serde(default)]
     pub bidirectional: bool,
+    #[serde(default)]
+    pub punch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan: Option<Vec<std::net::Ipv4Addr>>,
 }
 
+mod lan;
+pub mod punch;
 pub struct Channel {
     pub ep: Endpoint,
     pub conn: Connection,
@@ -209,10 +228,29 @@ pub async fn connect(
         "[::]:0"
     }
     .parse()?;
-    let (ep, der, key) = identity(bind)?;
+    let bind = if t.request.route == "direct" && bind.is_ipv4() {
+        match std::env::var("SNV_DIRECT_IPV4") {
+            Ok(value) => punch::source(&value)?,
+            Err(std::env::VarError::NotPresent) => bind,
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        bind
+    };
+    let socket = std::net::UdpSocket::bind(bind)
+        .context("无法绑定 UDP 源地址，请检查网卡和 SNV_DIRECT_IPV4")?;
+    let (ep, der, key) = socket_identity(socket.try_clone()?)?;
     let probe = std::net::UdpSocket::bind(bind)?;
     probe.connect(addr)?;
     let local = SocketAddr::new(probe.local_addr()?.ip(), ep.local_addr()?.port());
+    let interfaces = if t.request.route == "direct" && local.is_ipv4() {
+        lan::interfaces(local.ip())
+            .into_iter()
+            .filter(|item| bind.ip().is_unspecified() || bind.ip() == item.0)
+            .collect()
+    } else {
+        vec![]
+    };
     let rendezvous = dial(&ep, addr, cert)
         .await
         .context("无法连接东京 UDP 协调节点")?;
@@ -225,6 +263,9 @@ pub async fn connect(
             cert: der.clone(),
             local,
             bidirectional: true,
+            punch: t.request.route == "direct" && local.is_ipv4(),
+            lan: (t.request.route == "direct" && local.is_ipv4())
+                .then(|| interfaces.iter().map(|v| v.0).collect()),
         })?,
     )
     .await?;
@@ -233,37 +274,29 @@ pub async fn connect(
     let (conn, (mut s, mut r)) = if p.direct {
         // Either NAT may permit only one direction. Only the requesting device
         // opens a stream, so both ends agree on exactly one winning connection.
-        let target = p.remote;
         let (client, strict) = peer_tls(&der, &key, &p.cert)?;
-        let inbound = async {
-            let c = accept_peer(&ep, target, strict, &p.cert).await?;
-            let stream = if out {
-                // Prefer the pinned outgoing connection if both paths work.
-                tokio::time::sleep(Duration::from_millis(350)).await;
-                c.open_bi().await?
-            } else {
-                c.accept_bi().await?
+        let normal = lan::race(&ep, &p, &interfaces, client.clone(), strict, out);
+        tokio::pin!(normal);
+        if p.punch && p.lan.is_some() && p.bidirectional && punch::public(p.remote.ip()) {
+            let extra = async {
+                tokio::time::sleep(Duration::from_millis(900)).await;
+                // Keep concurrent desktop, Vibe and mapping retries from exhausting sockets.
+                // Permit only covers the extra probes, never the lifetime of the channel.
+                static EXPANSIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+                let _slot = timeout(Duration::from_secs(4), EXPANSIONS.acquire()).await??;
+                let sockets = punch::sockets(p.remote, bind)?;
+                let peer = punch::exchange(&rendezvous, addr, cert, t, &sockets, bind).await?;
+                punch::attempt(&socket, sockets, peer, p.remote, client, out, &t.id).await
             };
-            Ok::<_, anyhow::Error>((c, stream))
-        };
-        let outbound = async {
-            let c = ep.connect_with(client, target, "snv.local")?.await?;
-            let stream = if out {
-                c.open_bi().await?
-            } else {
-                c.accept_bi().await?
-            };
-            Ok::<_, anyhow::Error>((c, stream))
-        };
-        tokio::pin!(inbound, outbound);
-        tokio::select! {
-            r=&mut inbound, if !out || p.bidirectional=>match r{
-                Ok(v)=>v,Err(_) => outbound.await.context("P2P outgoing")?
-            },
-            r=&mut outbound=>match r{
-                Ok(v)=>v,Err(e) if out && !p.bidirectional=>return Err(e.context("P2P failed")),
-                Err(_)=>inbound.await.context("P2P incoming")?
+            tokio::select! {
+                result = &mut normal => result?,
+                result = extra => match result {
+                    Ok(path) => path,
+                    Err(_) => normal.await?,
+                }
             }
+        } else {
+            normal.await?
         }
     } else {
         let stream = if out {
@@ -359,7 +392,7 @@ async fn split_egress_requires_pinned_peer() -> Result<()> {
     let (client, _) = peer_tls(&ac, &ak, &bc)?;
     let (_, strict) = peer_tls(&bc, &bk, &ac)?;
     let wrong = "192.0.2.1:8838".parse()?;
-    let accept = accept_peer(&b, wrong, strict, &ac);
+    let accept = accept_peer(&b, Some(wrong), strict, &ac);
     let connect = async {
         let (impostor, ic, ik) = identity("127.0.0.1:0".parse()?)?;
         let (other, _) = peer_tls(&ic, &ik, &bc)?;
@@ -382,3 +415,6 @@ async fn split_egress_requires_pinned_peer() -> Result<()> {
     assert_eq!(y.remote_address(), b.local_addr()?);
     Ok(())
 }
+
+#[cfg(test)]
+mod hotspot;

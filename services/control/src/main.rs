@@ -50,6 +50,7 @@ struct Login {
     expires: u64,
 }
 struct Live {
+    punch: Option<relay::PunchWindow>,
     a: Ticket,
     b: Ticket,
     started: bool,
@@ -703,6 +704,7 @@ impl Db {
                 self.live.insert(
                     sid,
                     Live {
+                        punch: None,
                         a: a.clone(),
                         b,
                         started: false,
