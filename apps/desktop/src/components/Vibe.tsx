@@ -63,7 +63,7 @@ const actions: Record<string, string[]> = {
   create: ["新任务", "New task"],
   continue: ["续聊", "Continue"],
   history: ["完整对话", "Conversation history"],
-  approval: ["每轮须本机批准", "Approve each turn locally"],
+  approval: ["受限文本模式审批", "Restricted text approval"],
   path: ["项目路径", "Project paths"],
 };
 const label = (zh: boolean, x: string) => actions[x]?.[zh ? 0 : 1] ?? x;
@@ -298,7 +298,7 @@ export function VibeEditor({value,change,zh}:{value:Scope;change:(s:Scope)=>void
   const update=(xs:Scope[])=>change({...xs[0],extra:xs.slice(1)});
   const ids=Object.keys(names);
   return <div className="vb-editor">
-    <small>{t(zh,"此口令仅包含勾选的项目及其已有和新增会话，能力以工具支持为准。Claude 每次发送仍需批准。新增工具、模型和项目需另选。","Only checked projects and their sessions are included. Claude requires approval for every turn. Select new tools, models and projects separately.")}</small>
+    <small>{t(zh,"此口令仅包含勾选的项目及其已有和新增会话，能力以工具支持为准。可执行项目继承原生工具、插件和技能权限，可能访问项目外资源。新增工具、模型和项目需另选。","Only checked projects and their sessions are included. Executable projects inherit native tools, plugins and skills, which may access resources outside the project. Select new tools, models and projects separately.")}</small>
     <div className="nvrow">
       <label><input type="checkbox" checked={all.length===ids.length} onChange={e=>update(e.target.checked?ids.map(id=>all.find(x=>x.toolId===id)??{...blank(),toolId:id}):[{...blank(),toolId:""}])}/>{t(zh,"全选工具","All tools")} · {all.length}/{ids.length}</label>
       {ids.map(id=><label key={id}><input type="checkbox" checked={all.some(x=>x.toolId===id)} onChange={e=>update(e.target.checked?[...all,{...blank(),toolId:id}]:all.length===1?[{...blank(),toolId:""}]:all.filter(x=>x.toolId!==id))}/>{names[id]}</label>)}

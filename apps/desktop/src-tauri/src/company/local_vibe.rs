@@ -234,6 +234,7 @@ impl Machine {
             "codex" => {
                 known.push(home.join(".codex/packages/standalone/current/bin"));
                 if cfg!(windows) {
+                    known.push(self.local.join("Programs/Codex/bin"));
                     known.push(self.local.join("Programs/OpenAI/Codex/bin"));
                     let root = self.local.join("OpenAI/Codex/bin");
                     if let Ok(entries) = root.read_dir() {

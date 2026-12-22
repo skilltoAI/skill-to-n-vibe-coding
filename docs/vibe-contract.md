@@ -117,3 +117,21 @@ Mac Codex 在提交前进入 codex_directory，8 秒内无法获取当前目录�
 ## 2026-12-20 受管 Happy 0.3.0
 
 [项目快照及热续聊](vibe-v3.md) 覆盖旧的自动重扫、会话许可与发送规则。未声明能力时不得推断支持，未知投递不得重试。
+
+2026-12-21　文本模型可声明 supportedReasoningEfforts:string[]。snv_vibe_create 和 snv_vibe_dispatch 可选 reasoningEffort，缺失或空列表不允许选择。显式参数仅支持相应新提供端。见 vibe-v3.md。
+
+### 2026-12-22 Codex 项目技能
+
+项目页 projects.items[].skills 可选，示例 [{"name":"demo"}]，每项仅返回名称，按名称排序最多 256 项。缺失或空数组时不展示候选。create 和 dispatch 可传 skillName，格式为 ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$，不含 / 前缀，仍需非空 prompt。技能名参与幂等校验，运行中技能提及排队，不走纯文本 steer。非法参数 INVALID_ARGUMENT，口令调用 PERMISSION_DENIED，不支持的执行器 UNSUPPORTED。已受理后技能复核失败以 SKILL_UNAVAILABLE 终止，不降级为普通文本，不自动重发。
+
+仅本机及提供端确认同账号、可执行的 Codex 文本项目开放。客户端不得自报授权或指定技能路径。只接受对应目录唯一、已启用、无工具依赖且 scope 为 user、repo、system 或 admin 的技能。运行时 features.plugins=false，带 pluginId 或未知来源的项不开放。Claude 保持隔离。技能沿用只读沙箱、禁网络和现有审批。
+
+### 2026-12-22 原生 Agent（同主题旧条款由此替代）
+
+首次目录或用户手动刷新时，projects.items[].agentCapabilities 返回 autoSelect、skills、plugins、tools、mcpServers。仅展示安全名称及可选 pluginId、enabled，不传目录中的技能文件路径、指令正文、工具参数、原始结果或凭据。原 items[].skills 为兼容字段。优先使用 agentCapabilities，缺少能力信号时不能推断 Agent 可用。按 nextCursor 分页，响应过大时每页可少于五个项目，单项目截断标记 partial。普通发送不增加跨机预检。
+
+create 和 dispatch 可选 executionMode=agent 或 text。显式 skillName 与 toolName 互斥，要求非空 prompt。名称为一段或以冒号连接的两段，每段匹配 [A-Za-z0-9][A-Za-z0-9._-]{0,99}。选择名称隐含 agent，与显式 text 冲突。旧提供端不认识 create_agent / dispatch_agent 时拒绝，不回退为普通文本。缺省无选择的旧调用仍走受限模式。requireOwnerAuto 仍校验提供端同账号策略，口令调用不传此条件。技能、工具和执行模式参与幂等，忙碌时排队，不套用纯文本修正。
+
+progress 复用原任务事件序号，stage 包括 skill.selected、tool.started、tool.completed、tool.failed，附 name 和 toolCallId。skill.selected 仅表示指定技能。显式工具依赖模型产生参数，仅对应原生工具成功结果可确认，未调用返回 TOOL_NOT_CALLED。不可用返回 SKILL_UNAVAILABLE、TOOL_UNAVAILABLE。重连按序补读，不重发执行。
+
+2026-12-22 · 受管助手在本地 schema 校验拒绝 create / dispatch 时，返回 INVALID_ARGUMENT、原业务 requestId 和 acceptance=rejected。只有明确未进入 IPC 的本次校验失败可用此标志，通信未知不改判、不自动重试。原生入口仅提交显式业务字段，禁止透传界面 choices 等状态。新旧助手 --fake 离线对照均接受 executionMode=agent 与 skillName=pdf:pdf 组合，附加 choices 旧版误标 unknown，新版为 rejected。助手单测 2 项通过。

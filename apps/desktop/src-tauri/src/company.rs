@@ -785,7 +785,7 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
                 let a=c.auth.as_ref().context("LOGIN_REQUIRED")?;
                 ensure!(a.session["token"]==session,"AUTH_CHANGED");
                 let me = a.session["id"].clone();
-                #[cfg(target_os="macos")]
+                #[cfg(any(windows,target_os="macos"))]
                 vibe_client::persist_models(&c,&me,&models)?;
                 *vibe_client::CLAUDE_LIST.lock().unwrap() = Some((me, models.clone()));
             }

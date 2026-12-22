@@ -57,7 +57,7 @@ fn cached_models(data: &V) -> Vec<V> {
             }
             Some(
                 json!({"id":id,"name":m["display_name"].as_str().unwrap_or(id),"available":true,
-            "mode":"agent","capabilities":["text"],"evidence":"localCache"}),
+            "mode":"agent","capabilities":["text"],"evidence":"localCache","supportedReasoningEfforts":if m["supports_reasoning_effort_updates"]==false {vec![]}else{snv_vibe::effort_levels(&m["supported_reasoning_levels"],"effort")}}),
             )
         })
         .collect()
@@ -97,6 +97,7 @@ fn prepare(op: &str, a: &mut V, id: &str, rev: &str, pages: Option<&Pages>) -> R
             "UNSUPPORTED"
         );
         scope["toolId"] = json!(tool);
+        scope["allowNativeSkills"]=json!(true);
         let pid = field(a, "projectId")?.to_owned();
         let p = pages.get(&pid).context("PERMISSION_DENIED")?;
         ensure!(p["toolId"] == tool, "PERMISSION_DENIED");
@@ -203,7 +204,8 @@ pub(super) async fn request(tool: &str, args: &V) -> Result<V> {
         ensure!(local_vibe_session()? == session, "AUTH_CHANGED");
         return Ok(result);
     }
-    let result = tokio::task::spawn_blocking(move ||->Result<V> {
+    let projects=op=="projects";
+    let (mut result,scan_stamp) = tokio::task::spawn_blocking(move ||->Result<(V,String)> {
         let mut cache=CACHE.lock().unwrap();
         if op=="catalog" && matches!(args["refresh"].as_str(),Some("initial"|"manual")){
             let mut pages=std::collections::HashMap::new();
@@ -256,12 +258,25 @@ pub(super) async fn request(tool: &str, args: &V) -> Result<V> {
             let mut writable=false;
             for item in result["items"].as_array_mut().unwrap(){
                 let tool=field(item,"toolId")?.to_owned();
-                writable|=decorate(item,&tool,pages,false);
+                let can_run=decorate(item,&tool,pages,false);
+                if op=="projects" && matches!(tool.as_str(),"codex"|"claude") && can_run {item["skills"]=json!([]);}
+                writable|=can_run;
             }
             result["readOnly"]=json!(!writable);
         }
-        Ok(result)
+        Ok((result,stamp.clone()))
     }).await??;
+    if projects {
+        let exe=local_vibe::trusted("codex").ok();
+        let adapter=vibe_client::claude_adapter().ok();
+        let _=tokio::time::timeout(std::time::Duration::from_secs(21),async {
+            if let Some(exe)=exe.as_deref(){
+                let _=tokio::time::timeout(std::time::Duration::from_secs(16),snv_vibe::codex::skills::local_page(exe,&scan_stamp,&mut result)).await;
+            }
+            snv_vibe::agent_page(exe.as_deref(),adapter.as_ref(),&mut result).await;
+        }).await;
+        ensure!(CACHE.lock().unwrap().as_ref().is_some_and(|(_,stamp,_)|stamp==&scan_stamp),"VERSION_CONFLICT");
+    }
     ensure!(local_vibe_session()? == session, "AUTH_CHANGED");
     Ok(result)
 }

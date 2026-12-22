@@ -10,6 +10,17 @@ const adapter=readFileSync(new URL("claude.mjs",import.meta.url),"utf8")
     'query=()=>({close(){},async initializationResult(){return {account:{apiProvider:"firstParty",subscriptionType:"test"},agents:[],commands:[]}},async *[Symbol.asyncIterator](){yield* JSON.parse(process.env.CASE)}});')
   .replace("candidates.find(p=>existsSync(p))","'mock'");
 assert(!adapter.includes('await import(sdk)'));
+test("Claude SDK receives the selected effort only as an option",()=>{
+ const fake=adapter.replace("query=()=>({","query=({options})=>({effort:console.log(JSON.stringify({effort:options.effort})),");
+ for(const effort of [undefined,"high","xhigh","invalid"]){
+   const p=spawnSync(process.execPath,["--input-type=module","-e",fake],{
+     input:JSON.stringify({op:"create",model:"mock",prompt:"test",reasoningEffort:effort})+"\n",
+     env:{CASE:"[]"},encoding:"utf8"});
+   const first=JSON.parse(p.stdout.trim().split("\n")[0]);
+   if(effort==="invalid")assert.equal(first.type,"failed");
+   else assert.equal(first.effort,effort);
+ }
+});
 const sid="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 const init={type:"system",subtype:"init",session_id:sid,tools:[],plugins:[],mcp_servers:[]};
 const info={type:"system",subtype:"ui_invalidate",session_id:sid};
@@ -72,4 +83,27 @@ test("late hooks, tool events and MCP suppress all buffered text",()=>{
    {type:"assistant",message:{content:[{type:"tool_use"}]}}]){
    assert.deepEqual(run([mac,delta,event,result],sid,true).map(x=>x.type),["started","blocked"]);
  }
+});
+
+test("Agent tools require native result evidence, never raw payloads",()=>{
+ const agent=adapter.replace("query=()=>({",`query=()=>({
+  async supportedCommands(){return [{name:"demo:paint"},{name:"help",builtin:true}]},
+  async mcpServerStatus(){return [{name:"demo",status:"connected",tools:[{name:"color"}]},{name:"off",status:"disabled",tools:[{name:"disabled"}]}]},`);
+ function invoke(args,events){
+   const p=spawnSync(process.execPath,["--input-type=module","-e",agent],{
+      input:JSON.stringify({agent:true,op:"create",prompt:"Test",model:"mock",...args})+"\n",
+      env:{CASE:JSON.stringify(events)},encoding:"utf8"});
+   assert.equal(p.stderr,"");
+   assert.ok(!p.stdout.includes("SENSITIVE"));
+   return p.stdout.trim().split("\n").map(JSON.parse);
+ }
+ const [catalog]=invoke({op:"inventory"},[]);
+ assert.deepEqual(catalog.skills.map(x=>x.name),["demo:paint"]);
+ assert.deepEqual(catalog.tools.map(x=>x.name),["demo:color"]);
+ const args={toolName:"demo:color"};
+ assert.equal(invoke(args,[init,result]).at(-1).code,"TOOL_NOT_CALLED");
+ assert.equal(invoke({skillName:"help"},[])[0].code,"SKILL_UNAVAILABLE");
+ const use={type:"assistant",message:{content:[{type:"tool_use",id:"use1",name:"mcp__demo__color",input:"SENSITIVE"}]}};
+ const reply={type:"user",message:{content:[{type:"tool_result",tool_use_id:"use1",content:"SENSITIVE"}]}};
+ assert.deepEqual(invoke(args,[init,use,reply,result]).map(x=>x.stage||x.type),["started","tool.started","tool.completed","text","completed"]);
 });

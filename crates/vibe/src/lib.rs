@@ -2,6 +2,34 @@
 pub mod acp;
 pub mod claude;
 pub mod codex;
+
+pub fn effort_levels(rows:&V,key:&str)->Vec<String>{
+    let mut out=Vec::new();
+    for row in list(rows) {
+        let Some(level)=(if key.is_empty(){row}else{&row[key]}).as_str() else {continue};
+        if !level.is_empty() && level.len()<=48 && level.bytes().all(|b|b.is_ascii_alphanumeric() || b"_-".contains(&b)) && !out.iter().any(|x|x==level){
+            out.push(level.to_owned());
+        }
+    }
+    out
+}
+fn selected_effort(model:&V,a:&V)->Result<Option<String>>{
+    let Some(value)=a.get("reasoningEffort") else{return Ok(None)};
+    let level=value.as_str().context("INVALID_ARGUMENT")?;
+    ensure!(model["capabilities"]==json!(["text"]) &&
+        effort_levels(&model["supportedReasoningEfforts"],"").iter().any(|x|x==level),"UNSUPPORTED");
+    Ok(Some(level.to_owned()))
+}
+#[test]
+fn reasoning_is_per_model(){
+    let levels=effort_levels(&json!([{"reasoningEffort":"xhigh"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"bad value"}]),"reasoningEffort");
+    assert_eq!(levels,["xhigh"]);
+    let m=json!({"capabilities":["text"],"supportedReasoningEfforts":levels});
+    assert_eq!(selected_effort(&m,&json!({})).unwrap(),None);
+    assert_eq!(selected_effort(&m,&json!({"reasoningEffort":"xhigh"})).unwrap().as_deref(),Some("xhigh"));
+    assert!(selected_effort(&m,&json!({"reasoningEffort":"max"})).is_err());
+    assert!(selected_effort(&V::Null,&json!({"reasoningEffort":"high"})).is_err());
+}
 mod manage;
 mod native_image;
 mod preapproval;
@@ -27,6 +55,9 @@ fn public_failure(error: &anyhow::Error) -> &'static str {
         "CODEX_CONFIG_TIMEOUT" => "CODEX_CONFIG_TIMEOUT",
         "CODEX_RESUME_TIMEOUT" => "CODEX_RESUME_TIMEOUT",
         "CODEX_START_TIMEOUT" => "CODEX_START_TIMEOUT",
+        "TOOL_UNAVAILABLE" => "TOOL_UNAVAILABLE",
+        "TOOL_NOT_CALLED" => "TOOL_NOT_CALLED",
+        "SKILL_UNAVAILABLE" => "SKILL_UNAVAILABLE",
         "LOGIN_REQUIRED" => "LOGIN_REQUIRED",
         "UNSUPPORTED" => "UNSUPPORTED",
         "PERMISSION_DENIED" => "PERMISSION_DENIED",
@@ -349,7 +380,33 @@ impl Host {
             )
             .await
         {
-            Ok(data) => json!({"data":data}),
+            Ok(mut data) => {
+                if request["op"]=="projects" && scope["allowNativeSkills"]==true {
+                    let effective=self.effective(scope).ok();
+                    let mut hidden=Vec::new();
+                    if let Some(root)=&effective && let Some(rows)=data["items"].as_array_mut(){
+                        for (i,row) in rows.iter_mut().enumerate(){
+                            if !row["path"].is_null() || !row["skills"].is_array(){continue}
+                            for r in std::iter::once(root).chain(list(&root["extra"])){
+                                if r["toolId"]!=row["toolId"]{continue}
+                                for p in list(&r["projects"]){
+                                    if let (Some(g),Some(t),Some(path))=(root["id"].as_str(),r["toolId"].as_str(),p["path"].as_str())
+                                        && row["projectId"]==project_id(g,t,path){
+                                        row["path"]=json!(path);hidden.push(i);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    agent_page(Some(&self.exe),self.claude.as_ref(),&mut data).await;
+                    for i in hidden {data["items"][i]["path"]=V::Null;}
+                    fit_project_page(&mut data,&request["args"]);
+                    if scope["id"].as_str().is_some_and(|g|self.state.lock().unwrap().revoked.contains(g)){
+                        return json!({"error":"AUTH_CHANGED"});
+                    }
+                }
+                json!({"data":data})
+            },
             Err(e) => {
                 let code=manage::safe_code(&e);
                 if !matches!(request["op"].as_str(),Some("create"|"dispatch")){return json!({"error":code});}
@@ -387,6 +444,7 @@ impl Host {
             });
         ensure!(resources.clone().next().is_some(), "UNSUPPORTED");
         let owner_text = preapproval::owner_text(scope);
+        let native_skills=scope["allowNativeSkills"]==true;
         if op == "catalog" {
             let methods=self.protocol.get_or_init(||codex::management_methods(&self.exe)).await;
             let tools = resources.clone().map(|r| {
@@ -402,7 +460,7 @@ impl Host {
                 }).collect::<Vec<_>>();
                 let codex=tool=="codex";
                 let protocol=json!({"version":2,"fastDispatch":codex,"dispatch":codex,"conditionalCreate":tool=="claude","acceptanceEvidence":true,"subscribe":true,"eventStream":true,"queue":codex,"steer":codex && methods.contains("turn/steer") && !list(&r["actions"]).contains(&json!("approval"))});
-                json!({"protocol":protocol,"operations":manage::operations(r,methods),"id":tool,"name":r["name"],"models":models,"actions":r["actions"],"projectCount":list(&r["projects"]).len()})
+                json!({"protocol":protocol,"operations":manage::operations(r,methods),"id":tool,"name":r["name"],"models":models,"modelDiscoveryError":r["modelDiscoveryError"],"actions":r["actions"],"projectCount":list(&r["projects"]).len()})
             }).collect::<Vec<_>>();
             let mut union = vec![];
             for r in resources {
@@ -543,6 +601,12 @@ impl Host {
                                 .collect::<Vec<_>>()
                         );
                     }
+                    if native_skills && matches!(tool,"codex"|"claude") && item["directoryAvailable"]==true
+                        && list(&r["actions"]).iter().any(|x|x=="create" || x=="continue")
+                        && list(&r["models"]).iter().any(|m|m["available"]==true && list(&m["capabilities"]).iter().any(|c|c=="text")
+                            && model_in_project(m,&pid)) {
+                        item["skills"]=json!([]);
+                    }
                     items.push(item);
                 }
             }
@@ -676,7 +740,9 @@ impl Host {
             model_in_project(selected, field(a, "projectId")?),
             "PERMISSION_DENIED"
         );
+        let effort=selected_effort(selected,a)?;
         let image = native_image::allowed(tool, selected);
+        let (agent,skill,target)=agent_selection(a,native_skills,tool,selected,image)?;
         ensure!(
             !image || (native.is_none() && allowed("create")),
             "PERMISSION_DENIED"
@@ -702,7 +768,7 @@ impl Host {
         let cwd = PathBuf::from(field(p, "path")?);
         ensure!(cwd.is_absolute() && cwd.is_dir(), "UNSUPPORTED");
         let kind = if image { "codex-image" } else { tool }.to_owned();
-        let fp = if v2 {
+        let fp = if v2 || effort.is_some() || agent || a.get("executionMode").is_some() {
             hash(&a.to_string())
         } else {
             if a["requireOwnerAuto"]==true {
@@ -751,7 +817,7 @@ impl Host {
                     && !image
                     && op == "create"
                     && preapproval::text_model(tool, selected)
-                    && preapproval::plain(a);
+                    && (agent || preapproval::plain(a));
                 ensure!(a["requireOwnerAuto"].is_null() || a["requireOwnerAuto"] == false || automatic, "OWNER_AUTO_REQUIRED");
                 tx.execute("INSERT INTO receipts VALUES(?,unixepoch()*1000,?)",params![id,request])?;
                 if automatic {
@@ -762,7 +828,7 @@ impl Host {
                     )?;
                 }
                 let preapproved = automatic
-                    || use_claude
+                    || use_claude && effort.is_none()
                         && selected["scope"] == "owner-native-projects"
                         && preapproval::consume(
                             &tx,
@@ -776,7 +842,7 @@ impl Host {
                             native.as_deref(),
                         )?;
                 tx.commit()?;
-                let review = !preapproved && (image || use_claude || allowed("approval"));
+                let review = !agent && !preapproved && (image || use_claude || allowed("approval"));
                 let persist = allowed("continue") && use_claude;
                 let h = self.clone();
                 let key = id.clone();
@@ -798,7 +864,7 @@ impl Host {
                           }
                         }else{native};
                         if review {
-                            h.review(&key,json!({"recipient":recipient,"model":model,"cwd":cwd,"prompt":prompt,"resuming":native.is_some(),"kind":kind})).await?;
+                            h.review(&key,json!({"recipient":recipient,"model":model,"cwd":cwd,"prompt":prompt,"reasoningEffort":effort,"resuming":native.is_some(),"kind":kind})).await?;
                         }
                         if image {
                             codex::generate(&h,&key,&h.exe,&base,&prompt).await
@@ -806,10 +872,10 @@ impl Host {
                             h.claude
                                 .as_ref()
                                 .context("UNSUPPORTED")?
-                                .run(&h, &key, &cwd, &model, &prompt,native,persist)
+                                .run(&h, &key, &cwd, &model, &prompt,native,persist,effort.as_deref(),agent,skill.as_deref(),target.as_deref())
                                 .await
                         } else {
-                            codex::run(&h, &key, &h.exe, &cwd, &model, &prompt, native).await
+                            codex::run(&h, &key, &h.exe, &cwd, &model, &prompt, native, effort.as_deref(),skill.as_deref(),agent,target.as_deref()).await
                         }
                     })
                     .await;
@@ -907,5 +973,78 @@ impl Host {
             return native_image::artifacts(&s.db, id, a);
         }
         Ok(result)
+    }
+}
+
+fn agent_selection(a:&V, enabled:bool, tool:&str, selected:&V, image:bool)->Result<(bool,Option<String>,Option<String>)>{
+    let get=|k:&str|->Result<Option<String>>{
+        if a.get(k).is_none(){return Ok(None)}
+        let name=field(a,k)?;
+        ensure!(codex::skills::valid(name),"INVALID_ARGUMENT");
+        Ok(Some(name.to_owned()))
+    };
+    let skill=get("skillName")?;
+    let target=get("toolName")?;
+    ensure!(skill.is_none() || target.is_none(),"INVALID_ARGUMENT");
+    let explicit=skill.is_some() || target.is_some();
+    let agent=match a.get("executionMode") {
+        None=>explicit,
+        Some(m) if m=="agent"=>true,
+        Some(m) if m=="text" && !explicit=>false,
+        _=>bail!("INVALID_ARGUMENT"),
+    };
+    if agent {
+        ensure!(enabled,"PERMISSION_DENIED");
+        ensure!(matches!(tool,"codex"|"claude") && !image && list(&selected["capabilities"]).iter().any(|c|c=="text"),"UNSUPPORTED");
+    }
+    Ok((agent,skill,target))
+}
+
+// Resolve a page concurrently with a deadline below the QUIC RPC budget.
+// Each task owns an isolated, provider-local working directory.
+pub async fn agent_page(exe:Option<&Path>,adapter:Option<&claude::Adapter>,data:&mut V){
+    let Some(rows)=data["items"].as_array_mut() else{return};
+    let mut jobs=tokio::task::JoinSet::new();
+    for (index,row) in rows.iter().enumerate(){
+        if row["agentCapabilities"].is_object() || !row["skills"].is_array() || row["readOnly"]==true || !row["path"].as_str().is_some_and(|p|Path::new(p).is_absolute()){continue}
+        let mut page=json!({"items":[row]});
+        let exe=exe.map(Path::to_owned);
+        let adapter=adapter.cloned();
+        jobs.spawn(async move{
+            if let Some(e)=exe{codex::skills::decorate(&e,&mut page).await;}
+            if let Some(a)=adapter{a.decorate(&mut page).await;}
+            (index,page["items"][0].take())
+        });
+    }
+    let _=tokio::time::timeout(Duration::from_secs(18),async{
+        while let Some(result)=jobs.join_next().await{
+            if let Ok((i,row))=result{rows[i]=row;}
+        }
+    }).await;
+}
+
+fn fit_project_page(data:&mut V,args:&V){
+    let Some(rows)=data["items"].as_array_mut() else{return};
+    let mut total=0usize;
+    let mut keep=0;
+    for row in rows.iter_mut(){
+        let mut size=row.to_string().len();
+        if keep>0 && total+size>112000 {break}
+        while size>112000 && row["agentCapabilities"].is_object(){
+            let cap=&mut row["agentCapabilities"];
+            let key=["tools","skills","plugins","mcpServers"].into_iter().max_by_key(|k|list(&cap[*k]).len()).unwrap();
+            let n=list(&cap[key]).len();
+            if n==0{break}
+            cap[key].as_array_mut().unwrap().truncate(n*3/4);
+            cap["partial"]=json!(true);
+            row["skills"]=row["agentCapabilities"]["skills"].clone();
+            size=row.to_string().len();
+        }
+        total+=size;keep+=1;
+    }
+    if keep<rows.len(){
+        rows.truncate(keep);
+        let offset=args["cursor"].as_str().and_then(|s|s.parse::<usize>().ok()).unwrap_or_default();
+        data["nextCursor"]=json!(offset.saturating_add(keep).to_string());
     }
 }

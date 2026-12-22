@@ -122,3 +122,29 @@ system/ui_invalidate、status、session_state_changed 只在无内容且不含�
 2026-12-21　Claude 手动查询必须经本机确认，仅调用一次 supportedModels。macOS 仅已有 owner-models.json 且提供设备、同账号接收设备、ownerLinks、入站权限与会话复核通过时，原子替换该设备对清单。拒绝重复或无依据条目。禁止按名称猜测可用性，不自动探测。Happy 仅在首次连接或手动刷新更新。临时工作区 Haiku 限制不得套用到同账号原生项目。
 
 2026-12-21　macOS 受管 Happy 使用 Unix 套接字对端 UID、PID 与 proc_pidpath 核验同目录 snv-mcp，另核验存活 Happy 父进程与一次启动凭据。不得将 macOS 的准入退化成仅检查进程名称。Windows 管道校验保持不变。
+
+2026-12-21　create、dispatch 接受可选 reasoningEffort，模型支持列表为 supportedReasoningEfforts。显式值需新版对端并按模型核验。运行中提及若带强度则排队。Claude 仅将值传入 SDK effort，不拼接到提示词。
+
+### 2026-12-22 Codex 项目技能
+
+项目页 projects.items[].skills 可选，示例 [{"name":"demo"}]，每项仅返回名称，按名称排序最多 256 项。缺失或空数组时不展示候选。create 和 dispatch 可传 skillName，格式为 ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$，不含 / 前缀，仍需非空 prompt。技能名参与幂等校验，运行中技能提及排队，不走纯文本 steer。非法参数 INVALID_ARGUMENT，口令调用 PERMISSION_DENIED，不支持的执行器 UNSUPPORTED。已受理后技能复核失败以 SKILL_UNAVAILABLE 终止，不降级为普通文本，不自动重发。
+
+### 2026-12-22 原生 Agent（同主题旧条款由此替代）
+
+首次目录或用户手动刷新时，projects.items[].agentCapabilities 返回 autoSelect、skills、plugins、tools、mcpServers。仅展示安全名称及可选 pluginId、enabled，不传目录中的技能文件路径、指令正文、工具参数、原始结果或凭据。原 items[].skills 为兼容字段。优先使用 agentCapabilities，缺少能力信号时不能推断 Agent 可用。按 nextCursor 分页，响应过大时每页可少于五个项目，单项目截断标记 partial。普通发送不增加跨机预检。
+
+create 和 dispatch 可选 executionMode=agent 或 text。显式 skillName 与 toolName 互斥，要求非空 prompt。名称为一段或以冒号连接的两段，每段匹配 [A-Za-z0-9][A-Za-z0-9._-]{0,99}。选择名称隐含 agent，与显式 text 冲突。旧提供端不认识 create_agent / dispatch_agent 时拒绝，不回退为普通文本。缺省无选择的旧调用仍走受限模式。requireOwnerAuto 仍校验提供端同账号策略，口令调用不传此条件。技能、工具和执行模式参与幂等，忙碌时排队，不套用纯文本修正。
+
+progress 复用原任务事件序号，stage 包括 skill.selected、tool.started、tool.completed、tool.failed，附 name 和 toolCallId。skill.selected 仅表示指定技能。显式工具依赖模型产生参数，仅对应原生工具成功结果可确认，未调用返回 TOOL_NOT_CALLED。不可用返回 SKILL_UNAVAILABLE、TOOL_UNAVAILABLE。重连按序补读，不重发执行。
+
+Codex 使用目标 cwd 的 App Server，复核 skills/list、mcpServerStatus/list 和登录状态，显式技能采用原生 skill 输入。原生模式与受限文本分开复用进程。Claude 使用官方 SDK 的 supportedCommands、mcpServerStatus 和系统内原有配置，显式技能使用 /名称，工具只接受已连接服务。枚举和显式工具复核时短暂等待 pending，禁用和未授权项不代为放行。纯文本保留 CLAUDE_PLUGINS_ACTIVE 等检查。原生审批无法交互时拒绝，禁止自动同意。插件列表由可用技能命名空间推导，不是市场安装清单。
+
+2026-12-22 · 2.4.1 受管目录并发与 Claude 条件受理。原本机 projects 排队 21655 ms、处理 15495 ms，超过 25 秒。受管助手为本机目录独立分配管道，远端目录借用空闲管道，保留逐次身份和消息校验，禁止重投。Mac 将 create_agent 和 create_skill 纳入同账号策略匹配，仍核对提供端、接收端及授权，保留 requireOwnerAuto。旧口令不获得同账号身份。助手 2 项测试通过，正式三机并发耗时和 Mac 切换后回归待复核。
+
+2026-12-22 · 2.4.1 本机 Codex 目录优化。受管本机 projects 同一快照使用独立临时目录中的只读发现进程。原生 config/read 含层信息的摘要一致时复用工具清单，skills/list 批量发送工作目录并逐项精确匹配，目录有差异或无法验证的项目仍走逐项目探测。缓存键包含刷新代号、可执行文件及项目路径，最多缓存 256 项。新刷新切换代号，旧页不得写回。执行时单独按原生项目复核，不复用扫描进程。无远端协议变更。30 个核心测试通过，2 个按需测试默认跳过。额外手动运行六个临时项目的无推理探针，两次均通过隔离及刷新删除验证。正式全目录计时待切换。
+
+2026-12-22 · 受管助手在本地 schema 校验拒绝 create / dispatch 时，返回 INVALID_ARGUMENT、原业务 requestId 和 acceptance=rejected。只有明确未进入 IPC 的本次校验失败可用此标志，通信未知不改判、不自动重试。原生入口仅提交显式业务字段，禁止透传界面 choices 等状态。新旧助手 --fake 离线对照均接受 executionMode=agent 与 skillName=pdf:pdf 组合，附加 choices 旧版误标 unknown，新版为 rejected。助手单测 2 项通过。
+
+### 2026-12-22 双端同账号策略
+
+提供端 vibe-claude 目录下的 owner-models.json 和 owner-text.json 只接受本机预置记录。Windows 以当前用户 DPAPI 分用途保护二进制记录，拒绝明文、重解析点及用途混用。macOS 仍要求当前用户所有的私有普通文件。更新模型前复核已有绑定与清单，写入前复读原记录并以同目录文件替换。缺少记录时不创建。仅供 macOS 的历史临时目录登记不参与正式设备授权。系统许可与原生工具安装状态按所在设备独立判断。

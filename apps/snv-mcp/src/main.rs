@@ -12,7 +12,7 @@ struct Server {
     fake: bool,
     profile: String,
     pipe: std::sync::Arc<Mutex<Option<Client>>>,
-    lanes: std::sync::Arc<[Mutex<Option<Client>>;4]>,
+    lanes: std::sync::Arc<[Mutex<Option<Client>>;12]>,
 }
 fn tools() -> Vec<Tool> {
     serde_json::from_str(include_str!("../tools.json")).expect("manifest")
@@ -38,6 +38,8 @@ fn valid(schema: &V, v: &V) -> bool {
             match p["type"].as_str() {
                 Some("string") => x.as_str().is_some_and(|s| {
                     s.len() <= 65536
+                        && (!matches!(k.as_str(),"skillName"|"toolName") || (!(v.get("skillName").is_some() && v.get("toolName").is_some()) && s.split(':').count()<=2 && s.split(':').all(|part|part.len()<=100 && part.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) && part.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)))))
+                        && (k!="reasoningEffort" || (!s.is_empty() && s.len()<=48 && s.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-".contains(&b))))
                         && p["enum"].as_array().is_none_or(|a| a.contains(x))
                         && (p["pattern"].is_null()
                             || s.len() == 9 && s.bytes().all(|c| c.is_ascii_digit()))
@@ -55,6 +57,38 @@ fn valid(schema: &V, v: &V) -> bool {
 fn error(code: &str, id: &str) -> V {
     json!({"ok":false,"requestId":id,"error":{"code":code,"message":code,"retryable":false}})
 }
+// Local pages never queue behind a remote inventory. Remote reads borrow
+// an idle pipe. Mutations and subscriptions retain their original lanes.
+async fn directory_pipe<T>(lanes: &[Mutex<T>], local: bool) -> tokio::sync::MutexGuard<'_, T> {
+    if local { return lanes[4].lock().await; }
+    for pipe in &lanes[5..] {
+        if let Ok(guard) = pipe.try_lock() { return guard; }
+    }
+    lanes[1].lock().await
+}
+
+#[tokio::test]
+async fn directory_isolates_local_and_parallel_peers() {
+    let lanes: [Mutex<u32>;12] = Default::default();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let _a = directory_pipe(&lanes,false).await;
+        let _b = directory_pipe(&lanes,false).await;
+        let _c = directory_pipe(&lanes,true).await;
+        assert!(lanes[4].try_lock().is_err());
+        assert!(lanes[0].try_lock().is_ok());
+    }).await.unwrap();
+}
+
+// Schema validation is local. Only this branch proves the request never left MCP.
+fn invalid_request(name: &str, id: &str) -> V {
+    let mut v = error("INVALID_ARGUMENT", id);
+    if matches!(name, "snv_vibe_create" | "snv_vibe_dispatch") {
+        v["error"]["acceptance"] = json!("rejected");
+        v["error"]["requestId"] = json!(id);
+    }
+    v
+}
+
 async fn open_pipe() -> Result<Client> {
     #[cfg(unix)]
     if let Ok(id) = std::env::var("SNV_LAB_ID") {
@@ -66,6 +100,15 @@ async fn open_pipe() -> Result<Client> {
         ensure!(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
         return Ok(tokio::net::windows::named_pipe::ClientOptions::new()
             .open(format!(r"\\.\pipe\snv-lab-{id}"))?);
+    }
+    #[cfg(windows)]
+    for _ in 0..30 {
+        match connect().await {
+            Ok(c) => return Ok(c),
+            Err(e) if e.downcast_ref::<std::io::Error>().and_then(|v| v.raw_os_error()) == Some(231) =>
+                tokio::time::sleep(Duration::from_millis(10)).await,
+            Err(_) => break,
+        }
     }
     if let Ok(c) = connect().await {
         return Ok(c);
@@ -90,7 +133,16 @@ async fn open_pipe() -> Result<Client> {
     });
     for _ in 0..60 {
         tokio::time::sleep(Duration::from_millis(200)).await;
-        if let Ok(c) = connect().await {
+        #[cfg(windows)]
+    for _ in 0..30 {
+        match connect().await {
+            Ok(c) => return Ok(c),
+            Err(e) if e.downcast_ref::<std::io::Error>().and_then(|v| v.raw_os_error()) == Some(231) =>
+                tokio::time::sleep(Duration::from_millis(10)).await,
+            Err(_) => break,
+        }
+    }
+    if let Ok(c) = connect().await {
             return Ok(c);
         }
     }
@@ -166,7 +218,9 @@ impl Server {
             Some("snv_vibe_events"|"snv_vibe_status"|"snv_vibe_snapshot"|"snv_vibe_reconcile")=>Some(3),
             _=>None,
         }}else{None};
-        let mut pipe = match lane{Some(n)=>self.lanes[n].lock().await,None=>self.pipe.lock().await};
+        let mut pipe = match lane{
+            Some(1)=>directory_pipe(&*self.lanes,request["args"]["local"]==true || request["args"]["grantId"]=="local").await,
+            Some(n)=>self.lanes[n].lock().await,None=>self.pipe.lock().await};
         let wait=arrival.elapsed().as_millis();
         let mut request=request;
         if parent.is_some(){request["ipcWaitMs"]=json!(wait);}
@@ -218,7 +272,7 @@ impl ServerHandler for Server {
             .iter()
             .any(|t| t.name == name && valid(&V::Object(t.input_schema.as_ref().clone()), &args))
         {
-            error("INVALID_ARGUMENT", &id)
+            invalid_request(&name, &id)
         } else if name == "snv_vibe_subscribe" {
             let sub = args["subscriptionId"]
                 .as_str()
@@ -347,6 +401,39 @@ fn manifest() {
         &V::Object(happy[3].input_schema.as_ref().clone()),
         &json!({"deviceId":"123456789","grantId":"g","revision":"g","modelId":"m","toolId":"codex","projectId":"p","prompt":"no requestId"})
     ));
+    for t in &happy {
+        let schema=V::Object(t.input_schema.as_ref().clone());
+        assert_eq!(schema["properties"]["skillName"]["type"]=="string",matches!(t.name.as_ref(),"snv_vibe_create"|"snv_vibe_dispatch"));
+        if t.name.as_ref()=="snv_vibe_create" {
+            let mut a=json!({"deviceId":"123456789","grantId":"g","revision":"g","modelId":"m","toolId":"codex","projectId":"p","prompt":"task","requestId":"r","skillName":"demo.v1_test-2"});
+            assert!(valid(&schema,&a));
+            for invalid in ["", "/demo", "../x", "a b", "C:/x"] {
+                a["skillName"]=json!(invalid);
+                assert!(!valid(&schema,&a));
+            }
+            a["skillName"]=json!("pdf:pdf");
+            a["executionMode"]=json!("agent");
+            assert!(valid(&schema,&a));
+            let mut extra=a.clone();
+            extra["choices"]=json!([{"id":"m"}]);
+            assert!(!valid(&schema,&extra));
+            for op in ["snv_vibe_create","snv_vibe_dispatch"] {
+                let err=invalid_request(op,"original");
+                assert_eq!(err["error"],json!({"code":"INVALID_ARGUMENT","message":"INVALID_ARGUMENT","retryable":false,"acceptance":"rejected","requestId":"original"}));
+            }
+            assert!(error("OUTCOME_UNKNOWN","original")["error"]["acceptance"].is_null());
+            a["toolName"]=json!("demo:color");
+            assert!(!valid(&schema,&a));
+            a.as_object_mut().unwrap().remove("skillName");
+            assert!(valid(&schema,&a));
+            a["executionMode"]=json!("unsafe");
+            assert!(!valid(&schema,&a));
+            a["executionMode"]=json!("agent");
+            a["skillPath"]=json!("other");
+            assert!(!valid(&schema,&a));
+        }
+        assert_eq!(schema["properties"]["reasoningEffort"]["type"]=="string",matches!(t.name.as_ref(),"snv_vibe_create"|"snv_vibe_dispatch"));
+    }
     let t = tools();
     assert_eq!(t.len(), 36);
     assert_eq!(

@@ -147,6 +147,10 @@
         "projectId": {
           "type": "string"
         },
+        "executionMode":{"type":"string","enum":["agent","text"]},
+        "toolName":{"type":"string","minLength":1,"maxLength":201},
+        "skillName":{"type":"string","minLength":1,"maxLength":201},
+        "reasoningEffort": {"type":"string","minLength":1,"maxLength":48},
         "modelId": {
           "type": "string"
         },
@@ -597,6 +601,10 @@
         "sessionRevision": {
           "type": "integer"
         },
+        "executionMode":{"type":"string","enum":["agent","text"]},
+        "toolName":{"type":"string","minLength":1,"maxLength":201},
+        "skillName":{"type":"string","minLength":1,"maxLength":201},
+        "reasoningEffort": {"type":"string","minLength":1,"maxLength":48},
         "modelId": {
           "type": "string"
         },

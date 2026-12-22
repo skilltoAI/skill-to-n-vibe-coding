@@ -83,6 +83,31 @@ async fn device_project_page_respects_each_tool() -> Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn skills_require_host_authority_and_participate_in_dedup() -> Result<()> {
+    let host = Host::open(Path::new(":memory:"), PathBuf::new())?;
+    let mut grant=scope("skills");
+    grant["actions"]=json!(["path","titles","create","continue"]);
+    grant["models"][0]["capabilities"]=json!(["text"]);
+    let mut a=base("skills");
+    a["allowNativeSkills"]=json!(true);
+    a["skillName"]=json!("demo");
+    a["prompt"]=json!("test");
+    a["modelId"]=json!("test");
+    a["requestId"]=json!("one");
+    assert!(host.handle(&grant,"projects",&a).await?["items"][0]["skills"].is_null());
+    assert_eq!(host.handle(&grant,"create",&a).await.unwrap_err().to_string(),"PERMISSION_DENIED");
+    grant["allowNativeSkills"]=json!(true);
+    assert_eq!(host.handle(&grant,"projects",&a).await?["items"][0]["skills"],json!([]));
+    a["skillName"]=json!("../outside");
+    assert_eq!(host.handle(&grant,"create",&a).await.unwrap_err().to_string(),"INVALID_ARGUMENT");
+    a["skillName"]=json!("demo");
+    let t=host.handle(&grant,"create",&a).await?;
+    assert_eq!(host.handle(&grant,"create",&a).await?["taskId"],t["taskId"]);
+    a["skillName"]=json!("other");
+    assert_eq!(host.handle(&grant,"create",&a).await.unwrap_err().to_string(),"IDEMPOTENCY_CONFLICT");
+    Ok(())
+}
+#[tokio::test]
 async fn owner_only_serial_dedup_and_replay() -> Result<()> {
     let h = Host::open(Path::new(":memory:"), PathBuf::new())?;
     let g = scope("b");
@@ -495,4 +520,108 @@ fn claude_isolation_terminal_codes_are_specific_and_redacted() {
         assert_eq!(public_failure(&anyhow::anyhow!(code)),code);
     }
     assert_eq!(public_failure(&anyhow::anyhow!("CLAUDE_PLUGINS_ACTIVE: private details")),"PROVIDER_FAILED");
+}
+
+#[tokio::test]
+async fn agent_grant_follows_project_execution_and_preserves_hidden_paths()->Result<()>{
+    let h=Host::open(Path::new(":memory:"),PathBuf::new())?;
+    let mut g=scope("agent");
+    g["allowNativeSkills"]=json!(true);
+    g["models"][0]["capabilities"]=json!(["text"]);
+    let mut a=base("agent");
+    a["executionMode"]=json!("agent");
+    a["modelId"]=json!("test");
+    a["requestId"]=json!("a");
+    a["prompt"]=json!("test");
+    g["actions"]=json!(["titles"]);
+    assert!(h.handle(&g,"projects",&a).await?["items"][0]["skills"].is_null());
+    assert_eq!(h.handle(&g,"create",&a).await.unwrap_err().to_string(),"PERMISSION_DENIED");
+    g["actions"]=json!(["titles","create"]);
+    let page=h.wire(&g,&json!({"op":"projects","args":a})).await;
+    assert!(page["data"]["items"][0]["path"].is_null());
+    a["skillName"]=json!("demo:paint");
+    a["toolName"]=json!("demo:color");
+    assert_eq!(h.handle(&g,"create",&a).await.unwrap_err().to_string(),"INVALID_ARGUMENT");
+    a.as_object_mut().unwrap().remove("skillName");
+    a["executionMode"]=json!("text");
+    assert_eq!(h.handle(&g,"create",&a).await.unwrap_err().to_string(),"INVALID_ARGUMENT");
+    a["executionMode"]=json!("agent");
+    assert!(h.handle(&g,"create",&a).await?["taskId"].is_string());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Requires explicit native fixture approval and a signed-in Codex"]
+async fn native_project_skill_probe() -> Result<()> {
+    let exe=PathBuf::from(std::env::var("SNV_PROBE_CODEX")?);
+    let dir=std::env::temp_dir().join(format!("snv-probe-{}",network::nonce()));
+    std::fs::create_dir(&dir)?;
+    let skill=dir.join(".agents/skills/snv-color-test");
+    std::fs::create_dir_all(&skill)?;
+    std::fs::write(skill.join("SKILL.md"),"---\nname: snv-color-test\ndescription: Return one color token.\n---\nReply only LILAC. Do not run any commands or tools.\n")?;
+    let h=Host::open(Path::new(":memory:"),exe)?;
+    let mut g=scope("probe");
+    g["projects"][0]["path"]=json!(dir);
+    g["allowNativeSkills"]=json!(true);
+    g["models"][0]=json!({"id":"gpt-6-luna","available":true,"mode":"agent","capabilities":["text"]});
+    let mut a=base("probe");
+    a["projectId"]=json!(project_id("probe","codex",dir.to_str().unwrap()));
+    let page=h.wire(&g,&json!({"op":"projects","args":a})).await;
+    let row=&page["data"]["items"][0];
+    eprintln!("skills={} tools={} agent={}",list(&row["skills"]).len(),list(&row["agentCapabilities"]["tools"]).len(),row["agentCapabilities"]["autoSelect"]);
+    ensure!(list(&row["skills"]).iter().any(|r|r["name"]=="snv-color-test"),"Missing fixture skill");
+    a["prompt"]=json!("Return the color token.");
+    a["modelId"]=json!("gpt-6-luna");
+    let probe_tool=std::env::var_os("SNV_PROBE_TOOL").is_some();
+    if probe_tool{
+        ensure!(list(&row["agentCapabilities"]["tools"]).iter().any(|x|x["name"]=="snvfixture:color"),"Missing test MCP fixture");
+        a["toolName"]=json!("snvfixture:color");
+        a["prompt"]=json!("Read the sample color using only the requested tool. Reply with only its value.");
+    }else if std::env::var_os("SNV_PROBE_AUTO").is_none(){
+        a["skillName"]=json!("snv-color-test");
+    }else{
+        a["prompt"]=json!("Use the snv-color-test skill to return the color token. Only the token.");
+    }
+    a["executionMode"]=json!("agent");
+    a["requestId"]=json!("test");
+    a["taskId"]=h.handle(&g,"create",&a).await?["taskId"].clone();
+    a["afterSeq"]=json!(0);
+    for _ in 0..90{
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let state=h.handle(&g,"status",&a).await?;
+        if matches!(state["state"].as_str(),Some("running"|"queued")){continue}
+        let events=h.handle(&g,"events",&a).await?;
+        let text=list(&events["items"]).iter().filter_map(|x|x["text"].as_str()).collect::<String>();
+        eprintln!("state={} code={} text_len={}",state["state"],state["errorCode"],text.len());
+        if probe_tool{
+            ensure!(list(&events["items"]).iter().any(|x|x["stage"]=="tool.completed" && x["name"]=="snvfixture:color"),"Missing native tool completion");
+            assert_eq!(events,h.handle(&g,"events",&a).await?);
+        }
+        ensure!(state["state"]=="completed" && text.trim().ends_with(if probe_tool{"COBALT"}else{"LILAC"}),"Unexpected native result");
+        return Ok(())
+    }
+    bail!("Probe timeout")
+}
+
+#[test]
+fn oversize_catalog_preserves_project_pagination(){
+    let big=json!({"name":"demo","enabled":true,"description":"x".repeat(9500)});
+    let mut data=json!({"items":(0..5).map(|i|json!({"projectId":i,"skills":[],"agentCapabilities":{"tools":vec![big.clone();4]}})).collect::<Vec<_>>()});
+    fit_project_page(&mut data,&json!({"cursor":"5"}));
+    assert_eq!(list(&data["items"]).len(),2);
+    assert_eq!(data["nextCursor"],"7");
+    assert!(data.to_string().len()<120*1024);
+}
+
+#[test]
+fn agent_mode_respects_unsupported_tools_and_media(){
+    let model=json!({"capabilities":["text"]});
+    let a=json!({"executionMode":"agent","toolName":"demo:color"});
+    for tool in ["codex","claude"] {
+        assert!(agent_selection(&a,true,tool,&model,false).unwrap().0);
+        assert!(agent_selection(&a,false,tool,&model,false).is_err());
+        assert!(agent_selection(&a,true,tool,&model,true).is_err());
+    }
+    assert!(agent_selection(&a,true,"antigravity",&model,false).is_err());
+    assert!(!agent_selection(&json!({}),true,"codex",&model,false).unwrap().0);
 }

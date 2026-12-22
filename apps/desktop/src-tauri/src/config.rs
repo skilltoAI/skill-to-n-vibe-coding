@@ -1981,6 +1981,16 @@ pub(crate) mod secret {
     }
 
     #[cfg(windows)]
+    pub(crate) fn vibe_policy(data: &[u8], name: &str, protect: bool) -> Result<Vec<u8>> {
+        let entropy = match name {
+            "owner-models.json" => b"snv owner models v1".as_slice(),
+            "owner-text.json" => b"snv owner text v1".as_slice(),
+            _ => bail!("INVALID_POLICY"),
+        };
+        dpapi(data, entropy, protect)
+    }
+
+    #[cfg(windows)]
     fn dpapi(data: &[u8], entropy: &[u8], protect: bool) -> Result<Vec<u8>> {
         use anyhow::Context;
         use windows::Win32::Foundation::{HLOCAL, LocalFree};

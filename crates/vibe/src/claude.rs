@@ -60,6 +60,22 @@ impl Adapter {
         })
         .await?
     }
+    pub async fn decorate(&self,page:&mut V){
+        let Some(items)=page["items"].as_array_mut() else{return};
+        for row in items{
+            if row["toolId"]!="claude" || !row["skills"].is_array(){continue}
+            let Some(cwd)=row["path"].as_str() else{continue};
+            let Ok(Ok(mut data))=tokio::time::timeout(Duration::from_secs(8),async{
+                let (mut proc,out)=self.start(Path::new(cwd),json!({"op":"inventory","agent":true})).await?;
+                let data:V=serde_json::from_str(&out.lines().next_line().await?.context("UNSUPPORTED")?)?;
+                ensure!(proc.wait().await?.success() && data["type"]=="inventory","UNSUPPORTED");
+                Ok::<_,anyhow::Error>(data)
+            }).await else{continue};
+            data.as_object_mut().unwrap().remove("type");
+            row["skills"]=data["skills"].clone();
+            row["agentCapabilities"]=data;
+        }
+    }
     pub(super) async fn run(
         &self,
         host: &Host,
@@ -69,9 +85,10 @@ impl Adapter {
         prompt: &str,
         native: Option<String>,
         persist: bool,
+        effort: Option<&str>,agent:bool,skill:Option<&str>,target:Option<&str>,
     ) -> Result<()> {
         let (mut proc, out) = self
-            .start(cwd, json!({"op":"create","model":model,"prompt":prompt,"resume":native,"persist":persist}))
+            .start(cwd, json!({"op":"create","agent":agent,"skillName":skill,"toolName":target,"model":model,"prompt":prompt,"resume":native,"persist":persist,"reasoningEffort":effort}))
             .await?;
         let mut lines = out.lines();
         let mut started = false;
@@ -80,6 +97,9 @@ impl Adapter {
             match v["type"].as_str() {
                 Some("blocked") => {
                     let code = match v["code"].as_str() {
+                        Some("TOOL_NOT_CALLED")=>"TOOL_NOT_CALLED",
+                        Some("TOOL_UNAVAILABLE")=>"TOOL_UNAVAILABLE",
+                        Some("SKILL_UNAVAILABLE")=>"SKILL_UNAVAILABLE",
                         Some("CLAUDE_PLUGINS_ACTIVE") => "CLAUDE_PLUGINS_ACTIVE",
                         Some("CLAUDE_TOOLS_ACTIVE") => "CLAUDE_TOOLS_ACTIVE",
                         Some("CLAUDE_MCP_ACTIVE") => "CLAUDE_MCP_ACTIVE",
@@ -100,6 +120,11 @@ impl Adapter {
                     ensure!(native.as_deref().is_none_or(|n| n == tid), "AUTH_CHANGED");
                     host.started(id, tid)?;
                     started = true;
+                }
+                Some("progress") if started && agent=>{
+                    let stage=field(&v,"stage")?;
+                    ensure!(matches!(stage,"skill.selected"|"tool.started"|"tool.failed"|"tool.completed"|"tool.denied"),"UNSUPPORTED");
+                    host.emit(id,json!({"type":"progress","stage":stage,"name":field(&v,"name")?,"toolCallId":field(&v,"toolCallId")?}))?;
                 }
                 Some("text") if started => {
                     host.emit(id, json!({"type":"text","text":field(&v,"text")?}))?

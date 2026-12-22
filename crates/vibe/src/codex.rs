@@ -1,5 +1,6 @@
 //! Stdio only. Never forward raw RPC messages, provider errors, credentials or reasoning.
 use super::*;
+pub mod skills;
 use std::process::Stdio;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -17,14 +18,15 @@ impl Rpc {
         Self::open_mode(exe, false).await
     }
     async fn open_mode(exe: &Path, image: bool) -> Result<Self> {
+        Self::spawn_mode(exe,image,None).await
+    }
+    async fn spawn_mode(exe:&Path,image:bool,agent_dir:Option<&Path>)->Result<Self>{
         ensure!(exe.is_absolute() && exe.is_file(), "UNSUPPORTED");
         let mut cmd = Command::new(exe);
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
-        cmd.args([
-            "app-server",
-            "--listen",
-            "stdio://",
+        cmd.args(["app-server","--listen","stdio://"]);
+        if agent_dir.is_none(){cmd.args([
             "-c",
             "features.apps=false",
             "-c",
@@ -49,14 +51,15 @@ impl Rpc {
             "features.multi_agent=false",
             "-c",
             "web_search=\"disabled\"",
-        ])
+        ]);}else{cmd.args(["-c","features.image_generation=false"]);}
+        cmd.env_remove("SNV_HAPPY_SESSION")
         .env_remove("OPENAI_BASE_URL")
         .env_remove("SNV_BINDING")
         .env_remove("OPENAI_API_KEY")
         .env_remove("CODEX_API_KEY")
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_SESSION_ID")
-        .current_dir(std::env::temp_dir())
+        .current_dir(agent_dir.map(Path::to_owned).unwrap_or_else(std::env::temp_dir))
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -115,17 +118,44 @@ impl Rpc {
         loop {
             let mut v = self.next().await?;
             if v["id"] == id {
+                if method == "getAuthStatus" && v["error"]["code"] == -32601 {
+                    bail!("CODEX_AUTH_METHOD_UNSUPPORTED");
+                }
                 ensure!(v["error"].is_null(), "PROVIDER_FAILED");
                 return Ok(v["result"].take());
             }
         }
     }
     async fn signed_in(&mut self) -> Result<bool> {
-        let v = self
-            .request(2, "account/read", json!({"refreshToken":false}))
-            .await?;
-        Ok(v["account"]["type"] == "chatgpt")
+        // account/read may require an online workspace lookup even for a local login.
+        // Only fall back for older servers without the status method.
+        let status = self.request(2, "getAuthStatus",
+            json!({"includeToken":false,"refreshToken":false})).await;
+        match status {
+            Ok(v) => chatgpt_status(&v),
+            Err(e) if e.to_string() == "CODEX_AUTH_METHOD_UNSUPPORTED" => {
+                let v = self.request(102, "account/read", json!({"refreshToken":false})).await?;
+                Ok(v["account"]["type"] == "chatgpt")
+            }
+            Err(e) => Err(e),
+        }
     }
+}
+
+fn chatgpt_status(v: &V) -> Result<bool> {
+    let method = v.get("authMethod").context("CODEX_AUTH_UNKNOWN")?;
+    ensure!(method.is_null() || method.is_string(), "CODEX_AUTH_UNKNOWN");
+    Ok(method == "chatgpt")
+}
+
+#[test]
+fn only_explicit_chatgpt_status_enables_execution() {
+    assert!(chatgpt_status(&json!({"authMethod":"chatgpt"})).unwrap());
+    for v in [json!(null), json!("apikey"), json!("other")] {
+        assert!(!chatgpt_status(&json!({"authMethod":v})).unwrap());
+    }
+    assert!(chatgpt_status(&json!({})).is_err());
+    assert!(chatgpt_status(&json!({"authMethod":true})).is_err());
 }
 
 // Use the installed binary's advertised protocol, never the receiver's schema.
@@ -296,7 +326,8 @@ pub(super) async fn mutate(
 pub async fn models(exe: &Path) -> Result<Vec<V>> {
     tokio::time::timeout(Duration::from_secs(18),async{
         let mut rpc=Rpc::open(exe).await?;
-        let available=rpc.signed_in().await?;
+        let auth=rpc.signed_in().await;
+        let available=matches!(auth,Ok(true));
         let mut models=vec![];
         let mut default_model=None;
         let mut cursor=V::Null;
@@ -307,10 +338,16 @@ pub async fn models(exe: &Path) -> Result<Vec<V>> {
                 let id=field(m,"model")?;
                 if id==native_image::ID {continue;}
                 if m["isDefault"]==true {default_model=Some(id.to_owned());}
-                models.push(json!({"id":id,"source":"builtin","name":m["displayName"].as_str().unwrap_or(id),"mode":"agent","available":available,"evidence":"model/list","capabilities":["text"],"inputModalities":m["inputModalities"]}));
+                models.push(json!({"id":id,"source":"builtin","name":m["displayName"].as_str().unwrap_or(id),"mode":"agent","available":available,"evidence":"model/list","supportedReasoningEfforts":super::effort_levels(&m["supportedReasoningEfforts"],"reasoningEffort"),"capabilities":["text"],"inputModalities":m["inputModalities"]}));
             }
+            ensure!(page["data"].is_array(), "CODEX_MODEL_LIST_INVALID");
             cursor=page["nextCursor"].clone();
             if cursor.is_null(){break}
+        }
+        if !available {
+            for m in &mut models {
+                m["availabilityError"]=json!(if auth.is_err() {"CODEX_AUTH_UNKNOWN"} else {"LOGIN_REQUIRED"});
+            }
         }
         if available && let Some(base)=default_model
             && let Ok(Ok(caps))=tokio::time::timeout(Duration::from_secs(3),rpc.request(12,"modelProvider/capabilities/read",json!({}))).await
@@ -343,6 +380,9 @@ pub(super) async fn run(
     model: &str,
     prompt: &str,
     native: Option<String>,
+    effort: Option<&str>,
+    skill: Option<&str>,
+    agent:bool, target:Option<&str>,
 ) -> Result<()> {
     // macOS can block getcwd indefinitely while waiting for Documents access.
     // Check under the provider identity without reading files or emitting paths.
@@ -363,7 +403,7 @@ pub(super) async fn run(
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )?
     };
-    let cache_key = |tid: &str| hash(&json!([scope, tid, cwd, model]).to_string());
+    let cache_key = |tid: &str| hash(&json!([scope, tid, cwd, model,agent]).to_string());
     let cached = native
         .as_deref()
         .and_then(|n| host.pool.lock().unwrap().remove(&cache_key(n)))
@@ -379,7 +419,7 @@ pub(super) async fn run(
             "codex_init",
             "CODEX_INIT_TIMEOUT",
             15,
-            Rpc::open(exe),
+            Rpc::spawn_mode(exe,false,agent.then_some(cwd)),
         )
         .await?
     };
@@ -395,6 +435,17 @@ pub(super) async fn run(
         .await?,
         "LOGIN_REQUIRED"
     );
+    let mut input=vec![json!({"type":"text","text":prompt})];
+    if let Some(name)=skill {
+        input.push(skills::input(&mut rpc,cwd,name).await?);
+    }
+    let mut called=false;
+    if let Some(name)=target {
+        let (tools,_)=tokio::time::timeout(Duration::from_secs(16),skills::inventory(&mut rpc)).await.context("TOOL_UNAVAILABLE")?.context("TOOL_UNAVAILABLE")?;
+        ensure!(tools.iter().any(|t|t["name"]==name),"TOOL_UNAVAILABLE");
+        input[0]["text"]=json!(format!("Use tool {name} for the following request.\n{prompt}"));
+    }
+    let mut params=if agent {json!({"model":model,"cwd":cwd})}else{
     let cfg = prepare(
         host,
         id,
@@ -417,7 +468,7 @@ pub(super) async fn run(
         );
         overrides[format!("mcp_servers.{name}.enabled")] = json!(false);
     }
-    let mut params = json!({"model":model,"cwd":cwd,"sandbox":"read-only","approvalPolicy":"untrusted","approvalsReviewer":"user","config":overrides,"developerInstructions":"Reply with text only. Do not use tools, files, commands, network or external actions. Never disclose secrets."});
+    json!({"model":model,"cwd":cwd,"sandbox":"read-only","approvalPolicy":"untrusted","approvalsReviewer":"user","config":overrides,"developerInstructions":"Reply with text only. Do not use tools, files, commands, network or external actions. Never disclose secrets."})};
     let requested = native.clone();
     let method = if let Some(s) = native {
         params["threadId"] = json!(s);
@@ -464,10 +515,7 @@ pub(super) async fn run(
         prepare(host, id, stage, code, 45, rpc.request(4, method, params)).await?
     };
     ensure!(
-        session["sandbox"]["type"] == "readOnly"
-            && session["sandbox"]["networkAccess"] != true
-            && session["model"] == model
-            && session["approvalPolicy"] == "untrusted",
+        session["model"] == model && (agent || (session["sandbox"]["type"]=="readOnly" && session["sandbox"]["networkAccess"] != true && session["approvalPolicy"]=="untrusted")),
         "UNSUPPORTED"
     );
     ensure!(
@@ -488,7 +536,9 @@ pub(super) async fn run(
         v2::phase(&tx, id, "submitting")?;
         tx.commit()?;
     }
-    let start=rpc.request(5,"turn/start",json!({"threadId":tid,"input":[{"type":"text","text":prompt}],"sandboxPolicy":{"type":"readOnly","networkAccess":false},"approvalPolicy":"untrusted","approvalsReviewer":"user"})).await.context("SUBMISSION_UNKNOWN")?;
+    let mut params=if agent {json!({"threadId":tid,"input":input})}else{json!({"threadId":tid,"input":input,"sandboxPolicy":{"type":"readOnly","networkAccess":false},"approvalPolicy":"untrusted","approvalsReviewer":"user"})};
+    if let Some(level)=effort{params["effort"]=json!(level);}
+    let start=rpc.request(5,"turn/start",params).await.context("SUBMISSION_UNKNOWN")?;
     let turn = field(&start["turn"], "id").context("SUBMISSION_UNKNOWN")?;
     {
         let s = host.state.lock().unwrap();
@@ -500,6 +550,7 @@ pub(super) async fn run(
         v2::phase(&s.db, id, "submitted")?;
     }
     host.started(id, tid)?;
+    if let Some(name)=skill {host.emit(id,json!({"type":"progress","stage":"skill.selected","name":name,"toolCallId":turn}))?;}
     let (tx, mut corrections) = tokio::sync::mpsc::channel::<v2::Correction>(8);
     host.state
         .lock()
@@ -547,6 +598,18 @@ pub(super) async fn run(
                 }
                 emitted = false;
             }
+            "item/started"|"item/completed" if agent=>{
+                let item=&p["item"];
+                let kind=field(item,"type")?;
+                if matches!(kind,"agentMessage"|"reasoning"|"userMessage"|"plan"|"contextCompaction"){continue}
+                let name=if kind=="mcpToolCall"{format!("{}:{}",field(item,"server")?,field(item,"tool")?)}else{kind.to_owned()};
+                if !skills::valid(&name){continue}
+                let start=msg["method"]=="item/started";
+                let failed=matches!(item["status"].as_str(),Some("failed"|"declined"|"cancelled")) || !item["error"].is_null() || item["result"]["isError"]==true;
+                let stage=if start{"tool.started"}else if failed{"tool.failed"}else{"tool.completed"};
+                if target==Some(name.as_str()) && !start && !failed && item["status"]=="completed"{called=true;}
+                host.emit(id,json!({"type":"progress","stage":stage,"toolCallId":field(item,"id")?,"name":name}))?;
+            }
             "item/started"
                 if !matches!(
                     p["item"]["type"].as_str(),
@@ -559,6 +622,7 @@ pub(super) async fn run(
             }
             "turn/completed" if p["turn"]["id"] == turn => {
                 ensure!(p["turn"]["status"] == "completed", "PROVIDER_FAILED");
+                ensure!(target.is_none()||called,"TOOL_NOT_CALLED");
                 let mut pool = host.pool.lock().unwrap();
                 pool.retain(|_, (t, _, _)| t.elapsed() < Duration::from_secs(300));
                 if pending.is_empty()

@@ -418,7 +418,7 @@ pub(super) fn attach(t: Ticket, ch: Channel, generation: u64) -> Result<V> {
                         }
                         if scope["policySource"]!=source || scope["deviceId"]!=me {return json!({"error":"AUTH_CHANGED"})}
                         if q["args"]["catalogRevision"].is_string() && q["args"]["catalogRevision"]!=scope["catalogRevision"] {return json!({"error":"VERSION_CONFLICT"})}
-                        #[cfg(target_os="macos")]
+                        #[cfg(any(windows,target_os="macos"))]
                         if own && let Some(policy)=private_registration("owner-models.json"){
                             apply_owner_models(&mut scope,&me,&peer,&policy);
                         }
@@ -427,8 +427,8 @@ pub(super) fn attach(t: Ticket, ch: Channel, generation: u64) -> Result<V> {
                             map.remove("ownerPreapproval");
                             map.remove("ownerTextPolicy");
                         }
-                        #[cfg(target_os="macos")]
-                        if own && matches!(q["op"].as_str(),Some("catalog"|"create"))
+                        #[cfg(any(windows,target_os="macos"))]
+                        if own && matches!(q["op"].as_str(),Some("catalog"|"create"|"create_effort"|"create_agent"|"create_skill"))
                             && let Some(policy)=private_registration("owner-text.json")
                             && policy["provider"]==me && policy["receiver"]==peer
                             && policy["grant"]==grant && policy["scope"]=="claude-text" {
@@ -450,6 +450,13 @@ pub(super) fn attach(t: Ticket, ch: Channel, generation: u64) -> Result<V> {
                         {
                             return json!({"error":"AUTH_CHANGED"});
                         }
+                        let mut q=q;
+                        match q["op"].as_str(){
+                            Some("create_effort"|"create_skill"|"create_agent")=>q["op"]=json!("create"),
+                            Some("dispatch_effort"|"dispatch_skill"|"dispatch_agent")=>q["op"]=json!("dispatch"),
+                            _=>{}
+                        }
+                        scope["allowNativeSkills"]=json!(true);
                         let result = h.wire(&scope, &q).await;
                         if CLIENT.lock().unwrap().vibe.contains_key(&id) {
                             return result;
@@ -694,7 +701,13 @@ pub(super) async fn request(op: &str, args: &V) -> Result<V> {
         {
             continue;
         }
-        let mut q = json!({"op":op,"args":args});
+        // Old providers reject these operation names before submitting a turn.
+        let wire_op=match (op,args.get("reasoningEffort").is_some()){
+            ("create",_) if ["executionMode","skillName","toolName"].iter().any(|k|args.get(*k).is_some())=>"create_agent",
+            ("dispatch",_) if ["executionMode","skillName","toolName"].iter().any(|k|args.get(*k).is_some())=>"dispatch_agent",
+            ("create",true)=>"create_effort",("dispatch",true)=>"dispatch_effort",_=>op
+        };
+        let mut q = json!({"op":wire_op,"args":args});
         // Happy uses the device-specific pairing revision. The native V1 host
         // still keys the shared resource store by credential.
         if op != "catalog" {
@@ -719,7 +732,7 @@ pub(super) async fn request(op: &str, args: &V) -> Result<V> {
                         );
                     }
                     if let Some(code) = reply["error"].as_str() {
-                        if matches!(q["op"].as_str(),Some("create"|"dispatch")) && reply["acceptance"]=="rejected" && matches!(code,"OWNER_AUTO_REQUIRED"|"INVALID_ARGUMENT"|"VERSION_CONFLICT"|"SESSION_BUSY"|"SESSION_CONFLICT"|"SELF_DISPATCH"|"UNSUPPORTED"|"UPGRADE_REQUIRED"|"IDEMPOTENCY_CONFLICT"|"PERMISSION_DENIED"|"CATALOG_REQUIRED"){
+                        if matches!(q["op"].as_str(),Some("create"|"dispatch"|"create_effort"|"dispatch_effort"|"create_skill"|"dispatch_skill"|"create_agent"|"dispatch_agent")) && reply["acceptance"]=="rejected" && matches!(code,"OWNER_AUTO_REQUIRED"|"INVALID_ARGUMENT"|"VERSION_CONFLICT"|"SESSION_BUSY"|"SESSION_CONFLICT"|"SELF_DISPATCH"|"UNSUPPORTED"|"UPGRADE_REQUIRED"|"IDEMPOTENCY_CONFLICT"|"PERMISSION_DENIED"|"CATALOG_REQUIRED"){
                             bail!("REJECTED_{code}");
                         }
                         ensure!(
@@ -825,6 +838,7 @@ async fn owner_scope(grant: &str, me: &V) -> Result<V> {
         ("antigravity", "Antigravity"),
     ] {
         let projects = tokio::task::spawn_blocking(move || all_pages(tool, None)).await??;
+        let mut discovery_error: Option<&str> = None;
         let models = if tool == "claude" {
             CLAUDE_LIST
                 .lock()
@@ -834,10 +848,20 @@ async fn owner_scope(grant: &str, me: &V) -> Result<V> {
                 .map(|(_, m)| m.clone())
                 .unwrap_or_default()
         } else {
-            models(tool).await.unwrap_or_default()
+            match models(tool).await {
+                Ok(items) => items,
+                Err(e) => {
+                    discovery_error = Some(match (tool, e.to_string().as_str()) {
+                        (_, "UNSUPPORTED") => "RUNTIME_UNAVAILABLE",
+                        ("codex", _) => "CODEX_MODEL_LIST_FAILED",
+                        _ => "MODEL_DISCOVERY_FAILED",
+                    });
+                    vec![]
+                }
+            }
         };
         if !projects.is_empty() || !models.is_empty() {
-            parts.push(json!({"toolId":tool,"name":name,"projects":projects,"models":models}));
+            parts.push(json!({"toolId":tool,"name":name,"projects":projects,"models":models,"modelDiscoveryError":discovery_error}));
         }
     }
     let mut result = if parts.is_empty() {
@@ -881,7 +905,7 @@ fn expand(mut scope: V, peer: &str, own:bool) -> Result<V> {
     Ok(scope)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows,target_os = "macos"))]
 pub(super) fn persist_models(c: &Client, me: &V, models: &[V]) -> Result<()> {
     let Some(mut policy) = private_registration("owner-models.json") else { return Ok(()) };
     if policy["provider"] != *me || policy["scope"]!="owner-native-projects" || policy["toolId"]!="claude" {
@@ -898,8 +922,26 @@ pub(super) fn persist_models(c: &Client, me: &V, models: &[V]) -> Result<()> {
     replace_models(&file,&mut policy,models)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(windows)]
+fn read_policy(file: &std::path::Path, name: &str) -> Option<V> {
+    use std::os::windows::fs::MetadataExt;
+    let meta = file.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.file_attributes() & 0x400 != 0 || meta.len() > 70000 { return None; }
+    let raw = config::secret::vibe_policy(&std::fs::read(file).ok()?, name, false).ok()?;
+    if raw.len() > if name == "owner-models.json" {65536} else {4096} {return None}
+    serde_json::from_slice(&raw).ok()
+}
+
+#[cfg(windows)]
+fn private_registration(name: &str) -> Option<V> {
+    let file = config::path()?.with_file_name("vibe-claude").join(name);
+    claude_adapter().ok()?;
+    read_policy(&file, name)
+}
+
+#[cfg(any(windows,target_os = "macos"))]
 fn replace_models(file:&std::path::Path,policy:&mut V,models:&[V])->Result<()> {
+    #[cfg(target_os="macos")]
     use std::os::unix::fs::OpenOptionsExt;
     use std::io::Write;
     let mut ids=std::collections::HashSet::new();
@@ -913,10 +955,19 @@ fn replace_models(file:&std::path::Path,policy:&mut V,models:&[V])->Result<()> {
     let bytes=serde_json::to_vec(policy)?;
     ensure!(bytes.len()<=65536,"INVALID_MODELS");
     let tmp=file.with_extension(format!("{}.tmp",rand::random::<u128>()));
-    let mut out=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    #[cfg(windows)]
+    let bytes=config::secret::vibe_policy(&bytes,"owner-models.json",true)?;
+    let mut options=std::fs::OpenOptions::new();
+    #[cfg(target_os="macos")]
+    options.mode(0o600);
+    let mut out=options.write(true).create_new(true).open(&tmp)?;
     let result=(||->Result<()>{
         out.write_all(&bytes)?;
         out.sync_all()?;
+        drop(out);
+        #[cfg(windows)]
+        ensure!(read_policy(file,"owner-models.json").as_ref()==Some(&previous),"AUTH_CHANGED");
+        #[cfg(target_os="macos")]
         ensure!(serde_json::from_slice::<V>(&std::fs::read(file)?)?==previous,"AUTH_CHANGED");
         std::fs::rename(&tmp,file)?;
         Ok(())
@@ -925,17 +976,31 @@ fn replace_models(file:&std::path::Path,policy:&mut V,models:&[V])->Result<()> {
     result
 }
 
-#[cfg(all(test,target_os="macos"))]
+#[cfg(all(test,any(windows,target_os="macos")))]
 #[test]
 fn owner_models_replace_private_receipt(){
+    #[cfg(target_os="macos")]
     use std::os::unix::fs::MetadataExt;
     let dir=tempfile::tempdir().unwrap();
     let file=dir.path().join("owner-models.json");
     let mut policy=json!({"toolId":"claude","scope":"owner-native-projects","provider":"a","receiver":"b","models":[]});
+    #[cfg(target_os="macos")]
     std::fs::write(&file,policy.to_string()).unwrap();
+    #[cfg(windows)]
+    {
+        let data=policy.to_string();
+        std::fs::write(&file,&data).unwrap();
+        assert!(read_policy(&file,"owner-models.json").is_none());
+        std::fs::write(&file,config::secret::vibe_policy(data.as_bytes(),"owner-models.json",true).unwrap()).unwrap();
+        assert!(read_policy(&file,"owner-text.json").is_none());
+    }
     let models:Vec<_>=["default","opus","fable","sonnet","haiku"].iter().map(|id|json!({"id":id,"mode":"agent","available":true,"capabilities":["text"],"evidence":"supportedModels"})).collect();
     replace_models(&file,&mut policy,&models).unwrap();
+    #[cfg(windows)]
+    assert_eq!(read_policy(&file,"owner-models.json").unwrap()["models"],json!(models));
+    #[cfg(target_os="macos")]
     assert_eq!(file.metadata().unwrap().mode()&0o777,0o600);
+    #[cfg(target_os="macos")]
     assert_eq!(serde_json::from_slice::<V>(&std::fs::read(&file).unwrap()).unwrap()["models"],json!(models));
     assert!(replace_models(&file,&mut policy.clone(),&[json!({"id":"fake"})]).is_err());
     assert!(replace_models(&file,&mut policy.clone(),&[models[0].clone(),models[0].clone()]).is_err());
@@ -1047,7 +1112,7 @@ fn apply_workspace(scope: &mut V, entry: V) {
 
 // Imported only by the authenticated owner branch, after cloning the common
 // project index. Never merge the receipt into the passcode model cache.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(windows,target_os = "macos", test))]
 fn apply_owner_models(scope: &mut V, me: &V, peer: &str, policy: &V) {
     if !me.is_string()
         || peer.is_empty()
@@ -1090,7 +1155,7 @@ fn apply_owner_models(scope: &mut V, me: &V, peer: &str, policy: &V) {
         {
             continue;
         }
-        let model = json!({"id":id,"name":entry["name"].as_str().unwrap_or(id),"mode":"agent","capabilities":["text"],"available":true,"evidence":"supportedModels","scope":"owner-native-projects"});
+        let model = json!({"id":id,"name":entry["name"].as_str().unwrap_or(id),"mode":"agent","capabilities":["text"],"available":true,"evidence":"supportedModels","supportedReasoningEfforts":snv_vibe::effort_levels(&entry["supportedReasoningEfforts"],""),"scope":"owner-native-projects"});
         if let Some(existing) = models.iter_mut().find(|m| m["id"] == id) {
             if existing["temporary"] == true {
                 *existing = model

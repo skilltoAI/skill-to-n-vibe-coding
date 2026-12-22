@@ -71,9 +71,10 @@ async function main(input) {
   }catch{return block("CLAUDE_ISOLATION_UNVERIFIED")}
   const env=Object.fromEntries(["PATH","HOME","USER","LOGNAME","LANG","TMPDIR","SHELL","USERPROFILE","SystemRoot","TEMP","TMP","LOCALAPPDATA","APPDATA"].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
   Object.assign(env,{CLAUDE_CODE_MAX_RETRIES:"0",CLAUDE_CODE_RETRY_WATCHDOG:"0",CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1",CLAUDE_CODE_DISABLE_AUTO_MEMORY:"1",DISABLE_AUTOUPDATER:"1"});
-  const options={pathToClaudeCodeExecutable:runtime,env,cwd:process.cwd(),tools:[],plugins:[],settingSources:[],strictMcpConfig:true,mcpServers:{},extraArgs:{"safe-mode":null,"no-chrome":null},permissionMode:"dontAsk",canUseTool:async()=>({behavior:"deny",message:"Disabled"}),maxTurns:1,persistSession:false,includePartialMessages:true};
+  const native=input.agent===true && ["create","inventory"].includes(input.op);
+  const options=native?{pathToClaudeCodeExecutable:runtime,env,cwd:process.cwd(),settingSources:["user","project","local"],permissionMode:"default",canUseTool:async()=>({behavior:"deny",message:"Native permission required"}),persistSession:false,includePartialMessages:true}:{pathToClaudeCodeExecutable:runtime,env,cwd:process.cwd(),tools:[],plugins:[],settingSources:[],strictMcpConfig:true,mcpServers:{},extraArgs:{"safe-mode":null,"no-chrome":null},permissionMode:"dontAsk",canUseTool:async()=>({behavior:"deny",message:"Disabled"}),maxTurns:1,persistSession:false,includePartialMessages:true};
   const request=input.op==="create";
-  if(request){
+  if(request && !native){
     Object.assign(env,{CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS:"1",CLAUDE_CODE_DISABLE_ATTACHMENTS:"1",CLAUDE_CODE_DISABLE_BUNDLED_SKILLS:"1",CLAUDE_CODE_DISABLE_CLAUDE_MDS:"1",});
     Object.assign(options,{skills:[],verbatimPrompts:true,includeHookEvents:true});
     options.extraArgs["disable-slash-commands"]=null;
@@ -87,7 +88,11 @@ async function main(input) {
       options.resume=input.resume;
     }
   }
-  if(request) {if(!/^[\w.:-]{1,100}$/.test(input.model))throw Error();options.model=input.model;}
+  if(request) {if(!/^[\w.:-]{1,100}$/.test(input.model))throw Error();options.model=input.model;
+    if(input.reasoningEffort!=null){
+      if(!["low","medium","high","xhigh","max"].includes(input.reasoningEffort))throw Error();
+      options.effort=input.reasoningEffort;
+    }}
   let done;
   const gate=new Promise(resolve=>done=resolve);
   async function* messages(){
@@ -96,8 +101,92 @@ async function main(input) {
   }
   const agent=query({prompt:messages(),options});
   try {
+    if(native){
+      const ir=await agent.initializationResult();
+      if(ir.account?.apiProvider!=="firstParty" || !ir.account.subscriptionType ||
+         ir.account.apiKeySource!=null || ir.account.tokenSource!=null)
+        return block("CLAUDE_ISOLATION_UNVERIFIED");
+      const valid=n=>typeof n==="string" && /^[a-zA-Z0-9][\w.-]{0,99}(:[a-zA-Z0-9][\w.-]{0,99})?$/.test(n);
+      const tools=[],mcpServers=[],skills=[],plugins=new Set(),mapping=new Map();
+      if(input.op==="inventory" || input.skillName){
+        const commands=await agent.supportedCommands();
+        for(const {name,builtin} of commands){
+          if(builtin || !valid(name) || commands.filter(c=>c.name===name).length!==1)continue;
+          const pluginId=name.includes(":")?name.split(":")[0]:undefined;
+          if(pluginId)plugins.add(pluginId);
+          skills.push({name,enabled:true,pluginId});
+        }
+      }
+      if(input.op==="inventory" || input.toolName){
+        let statuses=await agent.mcpServerStatus();
+        // Initialization may resolve before the native MCP handshake finishes.
+        // Only wait when listing capabilities or resolving an explicit target.
+        for(let i=0;i<12 && statuses.some(s=>s.status==="pending" &&
+            (!input.toolName || input.toolName.startsWith(s.name+":")));i++){
+          await new Promise(resolve=>setTimeout(resolve,250));
+          statuses=await agent.mcpServerStatus();
+        }
+        for(const m of statuses){
+          if(m.status!=="connected" || !valid(m.name) || m.name.includes(":"))continue;
+          mcpServers.push({name:m.name,enabled:true});
+          for(const t of m.tools??[]){
+            const name=m.name+":"+t.name;
+            if(!valid(name))continue;
+            tools.push({name,enabled:true});
+            mapping.set("mcp__"+m.name+"__"+t.name,name);
+          }
+        }
+      }
+      if(!request){
+        emit({type:"inventory",autoSelect:true,skills:skills.slice(0,256),plugins:[...plugins].map(name=>({name,enabled:true})),tools:tools.slice(0,256),mcpServers});
+        return;
+      }
+      if(input.skillName && !skills.some(t=>t.name===input.skillName))return block("SKILL_UNAVAILABLE");
+      if(input.toolName && !tools.some(t=>t.name===input.toolName))return block("TOOL_UNAVAILABLE");
+      const prefix=input.skillName?"/"+input.skillName+" ":input.toolName?"Use tool "+input.toolName+" for the following request.\n":"";
+      done(prefix+input.prompt);
+      let session,called=false,streamed=false;const calls=new Map();
+      const progress=(stage,toolCallId,name)=>emit({type:"progress",stage,toolCallId,name});
+      for await(const m of agent){
+        if(m.type==="system" && m.subtype==="init"){
+          if(session || !m.session_id || (options.resume && m.session_id!==options.resume))return block("CLAUDE_ISOLATION_UNVERIFIED");
+          session=m.session_id;
+          emit({type:"started",id:session});
+          if(input.skillName)progress("skill.selected",session,input.skillName);
+          continue;
+        }
+        if(!session && m.type==="system")continue;
+        if(!session || m.session_id && m.session_id!==session)return block("CLAUDE_ISOLATION_UNVERIFIED");
+        if(m.type==="assistant"||m.type==="user"){
+          for(const c of Array.isArray(m.message?.content)?m.message.content:[]){
+            if(c.type==="tool_use" && valid(c.id)){
+              const name=mapping.get(c.name)??c.name;
+              if(!valid(name))continue;
+              calls.set(c.id,name);
+              progress("tool.started",c.id,name);
+            }
+            if(c.type==="tool_result" && calls.has(c.tool_use_id)){
+              const name=calls.get(c.tool_use_id);
+              calls.delete(c.tool_use_id);
+              if(!c.is_error && name===input.toolName)called=true;
+              progress(c.is_error?"tool.failed":"tool.completed",c.tool_use_id,name);
+            }
+          }
+        }
+        if(m.type==="stream_event" && m.event?.delta?.type==="text_delta"){
+          emit({type:"text",text:m.event.delta.text});streamed=true;
+        }
+        if(m.type==="result"){
+          if(m.subtype!=="success"||m.is_error)throw Error();
+          if(input.toolName&&!called)return block("TOOL_NOT_CALLED");
+          if(!streamed&&m.result)emit({type:"text",text:m.result});
+          emit({type:"completed"});return;
+        }
+      }
+      throw Error();
+    }
     if(!request){
-      const models=(await agent.supportedModels()).filter(m=>/^[\w.:-]{1,100}$/.test(m.value)).map(m=>({id:m.value,name:m.displayName,mode:"agent",capabilities:["text"],available:true,evidence:"supportedModels"}));
+      const models=(await agent.supportedModels()).filter(m=>/^[\w.:-]{1,100}$/.test(m.value)).map(m=>({id:m.value,name:m.displayName,mode:"agent",capabilities:["text"],available:true,evidence:"supportedModels",supportedReasoningEfforts:Array.isArray(m.supportedEffortLevels)?m.supportedEffortLevels.filter(x=>["low","medium","high","xhigh","max"].includes(x)):[]}));
       emit({type:"models",models});
       return;
     }

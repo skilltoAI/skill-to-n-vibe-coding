@@ -126,7 +126,7 @@ pub(super) fn accept(
     let mut deadline = 0;
     if let Some((turn, w, p, grant)) = active {
         phase = "queued";
-        if intent == "mention"
+        if intent == "mention" && a.get("reasoningEffort").is_none() && a.get("skillName").is_none() && a.get("toolName").is_none() && a.get("executionMode").is_none()
             && grant == g
             && p.as_deref() == Some(peer)
             && w.as_deref() == a["workspaceId"].as_str()

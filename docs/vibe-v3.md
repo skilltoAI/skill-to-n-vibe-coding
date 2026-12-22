@@ -72,3 +72,51 @@ Windows 配套 NSIS 构建成功，核对主程序嵌入指纹、安装目录及
 Windows 2.4.0 配套 Happy 0.3.5，目录、ZIP 和安装指纹一致。受管窗口已启动。local_catalog 三项通过，覆盖分页、登录隔离、模型过滤、冷启动路由、临时目录无模型受理和核对。未调用模型或操作业务会话。首次升级须手动刷新，Claude 依赖本机适配器与本次登录确认，Antigravity 只读。实际对话与界面刷新由 Happy 另验。
 
 2026-12-21　双端 2.4.0 共用受管本机 IPC、项目会话目录、模型候选和任务接口。提供端的定向免审、订阅、已安装工具与 OS 权限仍按设备独立生效。GitHub 源码不包含外部 Happy 发行包、运行数据或个人授权记录。
+
+2026-12-21　推理强度来自 Codex model/list.supportedReasoningEfforts[].reasoningEffort、本机缓存 supported_reasoning_levels[].effort 或 Claude SDK supportedEffortLevels。Happy 使用模型列表 supportedReasoningEfforts:string[]，create / dispatch 可传 reasoningEffort:string。省略表示沿用原生行为，可能继承会话强度。设备通道显式参数用 create_effort / dispatch_effort，旧端拒绝，禁止去参重投。Codex 使用 turn/start.effort，Claude 使用 options.effort。旧快照需按需刷新，Claude 需提供端单独确认枚举。未验证实际供应商生效或额度。
+
+2026-12-21 Windows 2.4.0 配套 Happy 0.3.6，冻结、归档及安装目录指纹一致，受管启动已确认，回退 0.3.5。Windows 核心 24 项、MCP 1 项、桌面专项 4 项、适配器 6 组通过。Mac 核心 25 项，适配器 6 组通过。MC-031 正式运行包签名校验与适配器比对通过，同账号在线。一次 supportedModels 返回 default、opus、fable、sonnet、haiku，均声明 low、medium、high、xhigh、max，已核对原有模型集合并更新同账号快照。未运行真实推理，档位实际效果未验。
+
+- 2026-12-21 Windows Codex 目录与执行。优先识别用户安装的 Programs/Codex/bin/codex.exe（独立安装优先级不变）。使用 getAuthStatus，includeToken 与 refreshToken 均为 false，仅明确 chatgpt 可执行。仅方法不存在时回退 account/read。工具 modelDiscoveryError 报告发现异常，模型 availabilityError 标明登录缺失或未确认，均不返回原始错误或账户资料。任务仍复核项目、模型及登录。win-mac 只读诊断复现 account/read 工作区错误，getAuthStatus 成功，model/list 可见 12 项，核心 25 项通过。未验证真实推理。
+
+### 2026-12-22 Codex 项目技能（历史方案，已由下节原生 Agent 替代）
+
+项目页 projects.items[].skills 可选，示例 [{"name":"demo"}]，每项仅返回名称，按名称排序最多 256 项。缺失或空数组时不展示候选。create 和 dispatch 可传 skillName，格式为 ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$，不含 / 前缀，仍需非空 prompt。技能名参与幂等校验，运行中技能提及排队，不走纯文本 steer。非法参数 INVALID_ARGUMENT，口令调用 PERMISSION_DENIED，不支持的执行器 UNSUPPORTED。已受理后技能复核失败以 SKILL_UNAVAILABLE 终止，不降级为普通文本，不自动重发。
+
+仅本机及提供端确认同账号、可执行的 Codex 文本项目开放。客户端不得自报授权或指定技能路径。只接受对应目录唯一、已启用、无工具依赖且 scope 为 user、repo、system 或 admin 的技能。运行时 features.plugins=false，带 pluginId 或未知来源的项不开放。Claude 保持隔离。技能沿用只读沙箱、禁网络和现有审批。
+
+项目分页时按页批量查询提供端本机 skills/list，失败保留项目并返回空候选。普通发送不增加查询。显式选择后在执行端原生进程按项目强制刷新复核，以 type=skill、name 和本地 path 配合文本输入 turn/start。技能路径、说明、正文及原始错误不进目录。远端使用 create_skill、dispatch_skill 防止旧提供端忽略字段，旧快照不补猜能力。
+
+### 2026-12-22 原生 Agent（同主题旧条款由此替代）
+
+首次目录或用户手动刷新时，projects.items[].agentCapabilities 返回 autoSelect、skills、plugins、tools、mcpServers。仅展示安全名称及可选 pluginId、enabled，不传目录中的技能文件路径、指令正文、工具参数、原始结果或凭据。原 items[].skills 为兼容字段。优先使用 agentCapabilities，缺少能力信号时不能推断 Agent 可用。按 nextCursor 分页，响应过大时每页可少于五个项目，单项目截断标记 partial。普通发送不增加跨机预检。
+
+create 和 dispatch 可选 executionMode=agent 或 text。显式 skillName 与 toolName 互斥，要求非空 prompt。名称为一段或以冒号连接的两段，每段匹配 [A-Za-z0-9][A-Za-z0-9._-]{0,99}。选择名称隐含 agent，与显式 text 冲突。旧提供端不认识 create_agent / dispatch_agent 时拒绝，不回退为普通文本。缺省无选择的旧调用仍走受限模式。requireOwnerAuto 仍校验提供端同账号策略，口令调用不传此条件。技能、工具和执行模式参与幂等，忙碌时排队，不套用纯文本修正。
+
+progress 复用原任务事件序号，stage 包括 skill.selected、tool.started、tool.completed、tool.failed，附 name 和 toolCallId。skill.selected 仅表示指定技能。显式工具依赖模型产生参数，仅对应原生工具成功结果可确认，未调用返回 TOOL_NOT_CALLED。不可用返回 SKILL_UNAVAILABLE、TOOL_UNAVAILABLE。重连按序补读，不重发执行。
+
+Codex 使用目标 cwd 的 App Server，复核 skills/list、mcpServerStatus/list 和登录状态，显式技能采用原生 skill 输入。原生模式与受限文本分开复用进程。Claude 使用官方 SDK 的 supportedCommands、mcpServerStatus 和系统内原有配置，显式技能使用 /名称，工具只接受已连接服务。枚举和显式工具复核时短暂等待 pending，禁用和未授权项不代为放行。纯文本保留 CLAUDE_PLUGINS_ACTIVE 等检查。原生审批无法交互时拒绝，禁止自动同意。插件列表由可用技能命名空间推导，不是市场安装清单。
+
+### 2026-12-22 Agent 受管版实测
+
+- Windows 本机在空白临时目录创建 snv-color-test。原生 skills/list 同时返回 353 项及 4 条解析错误，改为按路径排除错误记录。项目快照得到 310 项技能和 397 个工具。Codex gpt-6-luna 显式及自主选择返回 LILAC。自主调用第一次断言把过程说明拼进答案导致误判，核对临时原生记录并修正断言后再次通过。
+- 单独验证 Codex 工具指名。仅测试进程传入本地无副作用 MCP snvfixture:color，工具数量增加一项。实际任务返回 COBALT，收到原生 tool.completed 并复读相同事件页。此为提供端测试，不代表 Happy 跨机验收。
+- Mac 临时 Claude 项目由 Haiku 显式及自主选择 snv-echo，均返回 AMBER。临时 MCP 刚启动时为 pending，首次读取为空，1.5 秒后变为 connected。适配器改为最多等 3 秒。未取得原生授权时工具失败并返回 TOOL_NOT_CALLED，仅在独立测试目录声明允许该测试工具后成功返回 COBALT。正式适配器自主调用亦返回 COBALT。没有修改账号及原业务项目设置。
+- Mac /Applications/skillto-n-vibe.app 2.4.1 经 codesign --verify --deep --strict 验证，采用临时签名。主程序 SHA-256 34e4495ca2167b8c6f54c288e72448b36cbfdfdf099219d260505b79fa1b0279，助手 3237caab4ea0395be1e713bf4bc1463f4e12e7e5f78dab9731e48a8f0ddc483d，适配器 2880c140f112eca1fe5ed47ef88eef6fed8f57dc55eefd151be56085de08a8a3。回退时应配对恢复旧 app 和旧适配器并检查系统授权。
+- 验证限制。未逐一实测每种第三方插件。插件目录按技能命名空间推导。显式工具来自已连接 MCP，不能将模型自主可用的所有内建命令都视作显式可选。声明外部工具依赖的 Codex 技能不列入显式候选。只重放事件，不重放可能已执行的操作。
+
+2026-12-22 · 2.4.1 受管目录并发与 Claude 条件受理。原本机 projects 排队 21655 ms、处理 15495 ms，超过 25 秒。受管助手为本机目录独立分配管道，远端目录借用空闲管道，保留逐次身份和消息校验，禁止重投。Mac 将 create_agent 和 create_skill 纳入同账号策略匹配，仍核对提供端、接收端及授权，保留 requireOwnerAuto。旧口令不获得同账号身份。助手 2 项测试通过，正式三机并发耗时和 Mac 切换后回归待复核。
+
+2026-12-22 · 2.4.1 本机 Codex 目录优化。受管本机 projects 同一快照使用独立临时目录中的只读发现进程。原生 config/read 含层信息的摘要一致时复用工具清单，skills/list 批量发送工作目录并逐项精确匹配，目录有差异或无法验证的项目仍走逐项目探测。缓存键包含刷新代号、可执行文件及项目路径，最多缓存 256 项。新刷新切换代号，旧页不得写回。执行时单独按原生项目复核，不复用扫描进程。无远端协议变更。30 个核心测试通过，2 个按需测试默认跳过。额外手动运行六个临时项目的无推理探针，两次均通过隔离及刷新删除验证。正式全目录计时待切换。
+
+受管助手分流后、目录进程复用前，本机 32 次 projects、326 次 sessions 返回 OK。六项目探针第二轮首批 5 项 11.498 秒，后续 1 项 894 毫秒，同页复读 1.21 毫秒，新快照首项 12.443 秒，技能 390 降为 389，工具 397。win-mac 13:28 请求 TOOL_NOT_CALLED，另一次 13:30 请求记录两对 search_plugins 开始和成功事件，137 秒后完成。未重投。
+
+2026-12-22 本机 Windows 2.4.1 目录复用版已切换。正式 EXE SHA256 18A22280E7321072C050DC1B960A7A7E3B5E429E21EF29DF111A64928DE21F2A，未签名 NSIS SHA256 7C4060DE4F099AFC62D8CC92516655F246232A27435D68F9B7DC4E029263A950。切换前确认无在途任务及活动终端，保留原程序和助手。受管 Happy 0.3.12 重启后连续两次 presence 成功，正式手动全量刷新耗时待验。
+
+2026-12-22 · 受管助手在本地 schema 校验拒绝 create / dispatch 时，返回 INVALID_ARGUMENT、原业务 requestId 和 acceptance=rejected。只有明确未进入 IPC 的本次校验失败可用此标志，通信未知不改判、不自动重试。原生入口仅提交显式业务字段，禁止透传界面 choices 等状态。新旧助手 --fake 离线对照均接受 executionMode=agent 与 skillName=pdf:pdf 组合，附加 choices 旧版误标 unknown，新版为 rejected。助手单测 2 项通过。
+
+2026-12-22 Windows 2.4.1 配套 Happy 0.3.13 已在本机切换。发行目录 SHA256 c4e3c2a366e0fa473930a6646e11cfec86914f9ed35490cdbfc888a885408532，未签名 NSIS SHA256 9844B97B1CC3E36FE7646EBA97CF949A1C3EDEC0A4977E5364B843CAAB0D2506。保留 0.3.12 及配套 EXE、MCP 回退。正式入口启动后连续三次 presence 成功，原生新会话实际提交待独立验证。未重放历史请求。
+
+### 2026-12-22 双端同账号策略
+
+提供端 vibe-claude 目录下的 owner-models.json 和 owner-text.json 只接受本机预置记录。Windows 以当前用户 DPAPI 分用途保护二进制记录，拒绝明文、重解析点及用途混用。macOS 仍要求当前用户所有的私有普通文件。更新模型前复核已有绑定与清单，写入前复读原记录并以同目录文件替换。缺少记录时不创建。仅供 macOS 的历史临时目录登记不参与正式设备授权。系统许可与原生工具安装状态按所在设备独立判断。

@@ -40,6 +40,7 @@ pub(super) fn plain(a: &V) -> bool {
                         | "toolId"
                         | "projectId"
                         | "sessionId" | "requireOwnerAuto"
+                        | "reasoningEffort"
                         | "modelId"
                         | "prompt"
                         | "requestId"
