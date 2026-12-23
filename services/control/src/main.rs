@@ -350,7 +350,7 @@ impl Db {
         match op {
             "overview" => {
                 return Ok(json!({
- "users":rows(c,"SELECT sub,name,enabled,policy FROM users",[])?,
+ "users":membership::admin_users(c)?,
  "devices":rows(c,"SELECT id,sub,name,enabled,policy,last_seen FROM devices",[])?,
  "services":rows(c,"SELECT * FROM services WHERE active=1",[])?,
  "sessions":rows(c,"SELECT * FROM sessions ORDER BY started DESC LIMIT 500",[])?,
@@ -465,7 +465,11 @@ impl Db {
             return Ok(json!({}));
         }
         if op == "status" {
-            ensure!(c.query_row("SELECT EXISTS(SELECT 1 FROM devices d JOIN users u USING(sub) WHERE d.id=? AND u.sub=?)",(id,&user.sub), |r| r.get::<_,bool>(0))?, "expired");
+            let name: String = c.query_row(
+                "SELECT u.name FROM devices d JOIN users u USING(sub) WHERE d.id=? AND u.sub=?",
+                (id, &user.sub),
+                |r| r.get(0),
+            ).optional()?.context("expired")?;
             let p = self.policy(id).map(|t| t.1).unwrap_or(0);
             if p & LOGIN == 0 {
                 return Ok(json!({"enabled":false,"id":id}));
@@ -521,6 +525,7 @@ impl Db {
                 .filter(|l| l.a.src == *id || l.a.request.target == *id)
                 .map(|l| l.a.id.clone())
                 .collect();
+            let (membership, membership_dates) = membership::status(c, &user.sub)?;
             return Ok(
                 json!({"enabled":true,"cert":self.cert,"relay":self.addr,"id":id,"policy":p,"tickets":tickets,"active":active,
  "vibeVersion":1,"vibeInbound":rows(c,"SELECT src AS device,credential,revision FROM vibe_pairs WHERE host=? AND vibe=1",[id])?,"vibePairs":rows(c,"SELECT host AS device,credential,revision FROM vibe_pairs WHERE src=? AND recipient=? AND vibe=1",params![id,user.sub])?,
@@ -535,8 +540,9 @@ impl Db {
  AND (d.sub=?1 OR EXISTS(SELECT 1 FROM device_shares s WHERE s.device=d.id AND s.recipient=?1) OR EXISTS(SELECT 1 FROM vibe_pairs p WHERE p.host=d.id AND p.recipient=?1 AND p.src=?2 AND p.standard=1) OR (?3 AND EXISTS(SELECT 1 FROM vibe_pairs v WHERE v.host=d.id AND v.recipient=?1 AND v.src=?2))) ORDER BY d.name,d.id",params![user.sub,id,v["vibeVersion"]==1])?,
  "services":rows(c,"SELECT * FROM services WHERE active AND (owner=? OR grantee=?)",(id,id))?,
  "traffic":rows(c,"SELECT * FROM traffic WHERE sub=? ORDER BY month DESC LIMIT 200",[&user.sub])?,
- "membership":membership::current(c,&user.sub)?, "plans":membership::plans(),
- "orders":rows(c,"SELECT id,plan,state,amount_fen,created FROM orders WHERE sub=? AND state!='quote' ORDER BY created DESC LIMIT 100",[&user.sub])?,
+ "account":{"sub":user.sub,"name":name},
+ "membership":membership,"membership_dates":membership_dates,"plans":membership::plans(),
+ "orders":rows(c,"SELECT id,plan,state,amount_fen,created,paid_at FROM orders WHERE sub=? AND state!='quote' ORDER BY created DESC LIMIT 100",[&user.sub])?,
  "sessions":rows(c,"SELECT * FROM sessions WHERE src=? OR dst=? ORDER BY started DESC LIMIT 60",(id,id))?}),
             );
         }

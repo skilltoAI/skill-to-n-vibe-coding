@@ -83,6 +83,26 @@
   color: var(--ink);
   user-select: text;
 }
+.nv-account-summary {
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.nv-membership-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+}
+.nv-membership-details dt {
+  color: var(--sub);
+}
+.nv-membership-details dd {
+  margin: 0;
+  user-select: text;
+}
+.nv-membership-details small {
+  display: block;
+}
 .nv article {
   overflow: auto;
   min-width: 0;

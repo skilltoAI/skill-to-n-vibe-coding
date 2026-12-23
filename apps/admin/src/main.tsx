@@ -55,6 +55,18 @@ const fields: Record<string, string> = {
   id: "编号",
   name: "名称",
   sub: "账号",
+  membership_status: "会员状态",
+  membership_plan: "当前会员档位",
+  membership_source: "当前权益来源",
+  membership_period_until: "当前周期结束（北京时间）",
+  membership_expires_at: "会员到期（北京时间）",
+  membership_last_expired_at: "最近历史周期结束（北京时间）",
+  membership_next_start_at: "下段权益开始（北京时间）",
+  paid_fen: "累计实付（元）",
+  paid_count: "已支付笔数",
+  pending_count: "待支付笔数",
+  refunded_count: "已退款笔数",
+  last_paid_at: "最近实付时间（北京时间）",
   plan:"档位",start:"开始",until:"到期",source:"来源",amount_fen:"金额（分）",enabled:"可用",
   policy: "权限",
   protocol: "协议",
@@ -86,7 +98,7 @@ const fields: Record<string, string> = {
   reason: "结束原因",
 };
 const visible: Record<string, string> = {
-  users: "sub name enabled policy",
+  users: "sub name enabled membership_status membership_plan membership_expires_at paid_fen paid_count pending_count refunded_count last_paid_at membership_source membership_period_until membership_last_expired_at membership_next_start_at policy",
   devices: "id name sub enabled last_seen policy",
   services: "name protocol port owner grantee",
   sessions: "src dst payer kind entry route sent received started ended reason",
@@ -114,9 +126,34 @@ const terms: Record<string, string> = {
 };
 const gb = (n: number) =>
   (n / 1e9).toLocaleString("zh-CN", { maximumFractionDigits: 5 }) + " GB";
+const membershipStatus: Record<string, { label: string; color: string }> = {
+  active: { label: "生效中", color: "green" },
+  scheduled: { label: "待生效", color: "blue" },
+  expired: { label: "已到期", color: "orange" },
+  none: { label: "未开通", color: "default" },
+};
+const memberLabels: Record<string, string> = {
+  direct: "P2P 直连会员", relay: "高速中继会员", trial: "试用", gift: "赠送", purchase: "购买",
+};
+const beijingDate = new Intl.DateTimeFormat("zh-CN", {
+  dateStyle: "short", timeStyle: "medium", timeZone: "Asia/Shanghai", hourCycle: "h23",
+});
+function memberValue(key: string, value: RowData[string]) {
+  if (value == null) return "—";
+  if (key === "membership_status") return membershipStatus[String(value)]?.label ?? "—";
+  if (key === "membership_plan" || key === "membership_source") return memberLabels[String(value)] ?? "—";
+  if (key === "paid_fen") return (Number(value) / 100).toFixed(2);
+  return beijingDate.format(Number(value) * 1000);
+}
+const summaryValue = (key: string) => key.startsWith("membership_") || key === "paid_fen" || key === "last_paid_at";
 function cell(k: string, v: RowData[string]) {
   if (v == null)
     return k === "ended" ? <Tag color="processing">进行中</Tag> : "—";
+  if (k === "membership_status") {
+    const status = membershipStatus[String(v)];
+    return <Tag color={status?.color}>{status?.label ?? "—"}</Tag>;
+  }
+  if (summaryValue(k)) return memberValue(k, v);
   if (["start","until","last_seen", "created", "started", "ended", "ts"].includes(k))
     return v
       ? new Date(+v * 1000).toLocaleString("zh-CN", { hour12: false })
@@ -264,7 +301,7 @@ function App() {
       <Table
         size="middle"
         scroll={{ x: "max-content" }}
-        rowKey={(r) => JSON.stringify(r)}
+        rowKey={(r) => p === "users" ? String(r.sub) : JSON.stringify(r)}
         columns={
           ["users", "devices", "services", "sessions"].includes(p)
             ? [...cols, action]
@@ -284,7 +321,7 @@ function App() {
           JSON.stringify(r).toLowerCase().includes(search.toLowerCase()),
         )
         .map((r) =>
-          keys.map((k) => String(r[k] ?? "").replace(/^[=+@\-\t\r]/, "'$&")),
+          keys.map((k) => String(summaryValue(k) ? memberValue(k, r[k]) : r[k] ?? "").replace(/^[=+@\-\t\r]/, "'$&")),
         ),
     ]
       .map((row) =>
@@ -392,6 +429,11 @@ function App() {
             </Space>
           }
         >
+          {page === "users" && (
+            <Typography.Paragraph type="secondary">
+              会员到期按连续有效权益计算。累计实付汇总该账号全部已支付会员订单，已退款订单另计。
+            </Typography.Paragraph>
+          )}
           {list(page === "overview" ? "sessions" : page)}
         </Card>
         <Typography.Paragraph type="secondary">
@@ -405,7 +447,7 @@ function App() {
             confirmLoading={pending}
             onCancel={() => set(undefined)}
             onOk={() =>
-              mutate("policy", { ...edit, enabled: !!edit.enabled, vibeAdmin: true })
+              mutate("policy", { id: edit.id, type: edit.type, enabled: !!edit.enabled, policy: edit.policy, vibeAdmin: true })
             }
           >
             <Space direction="vertical" size={18} style={{ width: "100%" }}>

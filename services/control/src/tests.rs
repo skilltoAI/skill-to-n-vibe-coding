@@ -464,6 +464,71 @@ fn subscription_and_ownership() -> Result<()> {
 }
 
 #[test]
+fn membership_overview_observes_continuous_access_and_settled_orders() -> Result<()> {
+    let db = setup();
+    let mut d = db.lock().unwrap();
+    let at = now() as i64;
+    d.sql.execute("DELETE FROM periods", [])?;
+    for (sub, plan, start, until, source) in [
+        ("a", "relay", at - 300, at + 300, "trial"),
+        ("a", "direct", at + 300, at + 600, "paid"),
+        ("a", "relay", at + 900, at + 1200, "gift"),
+        ("a", "relay", at + 800, at + 700, "refunded-before-start"),
+        ("b", "direct", at - 600, at - 300, "gift"),
+    ] {
+        d.sql.execute(
+            "INSERT INTO periods(sub,plan,start,until,source) VALUES(?,?,?,?,?)",
+            (sub, plan, start, until, source),
+        )?;
+    }
+    for (sub, id, state, amount, paid_at) in [
+        ("a", "paid", "paid", 2400, Some(at - 30)),
+        ("a", "legacy-paid", "paid", 100, None),
+        ("a", "pending", "pending", 9900, None),
+        ("a", "refunded", "refunded", 9900, Some(at - 10)),
+        ("a", "quote", "quote", 9900, None),
+        ("b", "other-paid", "paid", 9900, Some(at - 50)),
+    ] {
+        d.sql.execute(
+            "INSERT INTO orders(sub,id,plan,state,amount_fen,created,paid_at,upgrade_until)
+             VALUES(?,?,'direct',?,?,?, ?,0)",
+            (sub, id, state, amount, at - 60, paid_at),
+        )?;
+    }
+    assert!(d.call("a", "admin-overview", &json!({})).is_err());
+    let admin = d.call("admin", "admin-overview", &json!({}))?;
+    let users = admin["users"].as_array().unwrap();
+    let a = users.iter().find(|row| row["sub"] == "a").unwrap();
+    let b = users.iter().find(|row| row["sub"] == "b").unwrap();
+    assert_eq!(a["membership_status"], "active");
+    assert_eq!(a["membership_plan"], "relay");
+    assert_eq!(a["membership_source"], "trial");
+    assert_eq!(a["membership_period_until"], at + 300);
+    assert_eq!(a["membership_expires_at"], at + 600);
+    assert_eq!(a["membership_next_start_at"], at + 900);
+    assert_eq!(a["paid_fen"], 2500);
+    assert_eq!(a["paid_count"], 2);
+    assert_eq!(a["pending_count"], 1);
+    assert_eq!(a["refunded_count"], 1);
+    assert_eq!(a["last_paid_at"], at - 30);
+    assert_eq!(b["membership_status"], "expired");
+    assert_eq!(b["membership_last_expired_at"], at - 300);
+    assert!(b["membership_expires_at"].is_null());
+    let status = d.call("a", "status", &json!({"sub":"b"}))?;
+    assert_eq!(status["account"], json!({"sub":"a","name":"a"}));
+    assert_eq!(status["membership_dates"]["expires_at"], at + 600);
+    assert_eq!(status["orders"].as_array().unwrap().len(), 4);
+    let paid = status["orders"].as_array().unwrap().iter().find(|row| row["id"] == "paid").unwrap();
+    assert_eq!(paid["paid_at"], at - 30);
+    d.sql.execute("UPDATE users SET enabled=0 WHERE sub='a'", [])?;
+    let disabled = d.call("a", "status", &json!({}))?;
+    assert_eq!(disabled["enabled"], false);
+    assert!(disabled.get("account").is_none());
+    assert!(disabled.get("membership_dates").is_none());
+    Ok(())
+}
+
+#[test]
 fn paired_inline_mapping_is_private_and_revocable() {
     let db = setup();
     let mut d = db.lock().unwrap();

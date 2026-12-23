@@ -14,7 +14,7 @@ import {
   useCatalog,
 } from "./Vibe";
 import LocalVibe from "./LocalVibe";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   DeviceGallery,
   CopyButton,
@@ -71,6 +71,7 @@ type State = {
   access?: Access;
   tempActive?: boolean;
   connecting: boolean;
+  offline?: boolean;
   devices?: Device[];
   sessions?: Session[];
   local: string[];
@@ -78,13 +79,20 @@ type State = {
   error: string;
   root: string;
   traffic?: { month: string; device: string; bytes: number }[];
-  membership?: { plan: string; until: number; source: string };
+  account?: { sub: string; name: string };
+  membership?: { plan: string; start?: number; until: number; source: string };
+  membership_dates?: {
+    expires_at: number | null;
+    last_expired_at: number | null;
+    next_start_at: number | null;
+  };
   orders?: {
     id: string;
     plan: string;
     state: string;
     amount_fen: number;
     created: number;
+    paid_at?: number | null;
   }[];
   plans?: { plan: string; amount_fen: number }[];
 };
@@ -231,20 +239,21 @@ export function Company() {
     { dir: boolean; name: string; size: number }[]
   >([]);
   const host = useStore((st) => st.host);
-  useEffect(() => {
-    let live = true;
-    async function refresh() {
-      try {
-        const r = await call<State>("status");
-        if (live) set(r);
-      } catch (e) {
-        if (live) tip(String(e));
-      }
+  const statusRequest = useRef(0);
+  async function refreshStatus() {
+    const request = ++statusRequest.current;
+    try {
+      const result = await call<State>("status");
+      if (request === statusRequest.current) set(result);
+    } catch (error) {
+      if (request === statusRequest.current) tip(String(error));
     }
-    void refresh();
-    const timer = setInterval(refresh, 1500);
+  }
+  useEffect(() => {
+    void refreshStatus();
+    const timer = setInterval(refreshStatus, 1500);
     return () => {
-      live = false;
+      statusRequest.current++;
       clearInterval(timer);
     };
   }, []);
@@ -263,11 +272,11 @@ export function Company() {
   async function signIn() {
     await call("login", { base });
     localStorage.setItem("snv.base", base);
-    set(await call<State>("status"));
+    await refreshStatus();
   }
   async function signOut() {
     await call("logout");
-    set(await call<State>("status"));
+    await refreshStatus();
     tab(0);
     showOffer(undefined);
     show("");
@@ -320,6 +329,44 @@ export function Company() {
           ? "普通用户"
           : "Free";
   const price = (n: number) => "¥" + (n / 100).toFixed(2);
+  const [fullDate, shortDate] = useMemo(() => {
+    const locale = zh ? "zh-CN" : "en-GB";
+    const timeZone = "Asia/Shanghai";
+    return [
+      new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "medium", timeZone, hourCycle: "h23" }),
+      new Intl.DateTimeFormat(locale, { dateStyle: "short", timeZone }),
+    ];
+  }, [zh]);
+  const date = (value: number, short = false) => (short ? shortDate : fullDate).format(value * 1000);
+  const accountStatus = !s?.signed
+    ? (zh ? "未登录" : "Signed out")
+    : s.offline
+      ? (zh ? "离线，正在重连" : "Offline · reconnecting")
+      : s.connecting
+        ? (zh ? "正在验证账号" : "Verifying account")
+        : s.enabled
+          ? (zh ? "已登录" : "Signed in")
+          : (zh ? "登录受限" : "Sign-in restricted");
+  const dates = s?.membership_dates;
+  const activeMembership = !!s?.enabled && (membership?.plan === "direct" || membership?.plan === "relay");
+  const membershipStatus = !s?.enabled || !membership
+    ? (zh ? "会员状态待确认" : "Membership unverified")
+    : activeMembership
+      ? (zh ? "生效中" : "Active")
+      : dates?.next_start_at
+        ? (zh ? "待生效" : "Scheduled")
+        : dates?.last_expired_at
+          ? (zh ? "已到期" : "Expired")
+          : dates
+            ? (zh ? "未开通" : "No membership")
+            : (zh ? "当前无有效会员" : "No active membership");
+  const expiresAt = activeMembership ? dates?.expires_at ?? membership?.until : undefined;
+  const source = membership?.source === "trial" ? (zh ? "试用" : "Trial")
+    : membership?.source === "gift" ? (zh ? "赠送" : "Gift")
+      : (zh ? "购买" : "Purchase");
+  const orderStates: Record<string, string> = zh
+    ? { pending: "待支付", paid: "已支付", cancelled: "已取消", refunded: "已退款" }
+    : { pending: "Awaiting payment", paid: "Paid", cancelled: "Cancelled", refunded: "Refunded" };
   const file = active.find((x) => x.id === fileId);
   async function browse(id: string, p: string) {
     const r = await call<{ files: typeof items }>("file", {
@@ -569,7 +616,7 @@ export function Company() {
             <button
               key={m}
               className={page === i ? "nav-item selected" : "nav-item"}
-              disabled={!s?.enabled && i !== 5}
+              disabled={!s?.enabled && i !== 5 && !(i === 4 && s?.signed)}
               onClick={() => {
                 tab(i);
                 setKind(i === 1 ? "forward" : "desktop");
@@ -582,14 +629,13 @@ export function Company() {
           );
         })}
         <div className="nvfooter">
-          {s?.enabled && (
-            <button className="on" onClick={() => tab(4)}>
-              {title(membership?.plan)}{" "}
-              {membership?.source === "trial"
-                ? zh
-                  ? "· 试用"
-                  : "· Trial"
-                : ""}
+          {s?.signed && (
+            <button className="on nv-account-summary" onClick={() => tab(4)}>
+              <span>{accountStatus}{s.account?.name && ` · ${s.account.name}`}</span>
+              <small>
+                {activeMembership ? `${title(membership?.plan)} · ${membershipStatus}` : membershipStatus}
+              </small>
+              {expiresAt && <small title={date(expiresAt)}>{zh ? "有效至" : "Until"} {date(expiresAt, true)}</small>}
             </button>
           )}
           <div className="local-id">
@@ -710,13 +756,7 @@ export function Company() {
         {(!s?.enabled || (page !== 0 && page !== 8)) && (
           <header>
             <h2>{menus[page]}</h2>
-            <span>
-              {s?.signed
-                ? title(membership?.plan)
-                : zh
-                  ? "尚未登录"
-                  : "Signed out"}
-            </span>{" "}
+            {page !== 4 && <span>{accountStatus}</span>}
           </header>
         )}
         {!panel && (msg || s?.error) && (
@@ -1041,19 +1081,28 @@ export function Company() {
         ) : (
           <>
             <section>
-              <h3>
-                {title(membership?.plan)}{" "}
-                {membership?.source === "trial"
-                  ? zh
-                    ? " · 试用"
-                    : " · Trial"
-                  : ""}
-              </h3>
-              {membership?.until ? (
-                <p>
-                  {zh ? "有效至" : "Valid until"} {time(membership.until)}
-                </p>
-              ) : null}
+              <h3>{zh ? "账号与会员" : "Account and membership"}</h3>
+              <dl className="nv-membership-details">
+                {s.enabled && s.account && <>
+                  <dt>{zh ? "当前账号" : "Current account"}</dt>
+                  <dd>{s.account.name || s.account.sub}{s.account.name && s.account.name !== s.account.sub && <small>{s.account.sub}</small>}</dd>
+                </>}
+                <dt>{zh ? "账号状态" : "Account status"}</dt><dd>{accountStatus}</dd>
+                <dt>{zh ? "会员状态" : "Membership status"}</dt><dd>{membershipStatus}</dd>
+                {activeMembership && <>
+                  <dt>{zh ? "当前档位" : "Current plan"}</dt><dd>{title(membership?.plan)} · {source}</dd>
+                  {!!membership?.start && <><dt>{zh ? "当前周期开始" : "Current period started"}</dt><dd>{date(membership.start)}</dd></>}
+                  {!!membership?.until && membership.until !== expiresAt && <><dt>{zh ? "当前周期结束" : "Current period ends"}</dt><dd>{date(membership.until)}</dd></>}
+                  {!!expiresAt && <><dt>{zh ? "会员到期" : "Membership expires"}</dt><dd>{date(expiresAt)}</dd></>}
+                </>}
+                {s.enabled && !activeMembership && !!dates?.last_expired_at && <>
+                  <dt>{zh ? "上次到期" : "Last expired"}</dt><dd>{date(dates.last_expired_at)}</dd>
+                </>}
+                {s.enabled && !!dates?.next_start_at && <>
+                  <dt>{zh ? "下段权益开始" : "Next period starts"}</dt><dd>{date(dates.next_start_at)}</dd>
+                </>}
+              </dl>
+              {s.enabled && (activeMembership || dates?.last_expired_at || dates?.next_start_at) ? <p>{zh ? "日期使用北京时间" : "Dates use Beijing time (UTC+8)"}</p> : null}
               <div className="nvrow">
                 {s.plans?.map((p) => (
                   <button
@@ -1075,7 +1124,7 @@ export function Company() {
                   </button>
                 ))}
               </div>
-              {offer && (
+              {s.enabled && offer && (
                 <div className="notice">
                   <b>
                     {title(offer.plan)} ·{" "}
@@ -1115,8 +1164,10 @@ export function Company() {
               {s.orders?.length
                 ? s.orders.map((o) => (
                     <div className="nvrow line" key={o.id}>
-                      {time(o.created)} · {title(o.plan)} ·{" "}
-                      {price(o.amount_fen)} · {o.state} <small>{o.id}</small>
+                      {date(o.created)} · {title(o.plan)} ·{" "}
+                      {price(o.amount_fen)} · {orderStates[o.state] ?? o.state}
+                      {!!o.paid_at && <small>{zh ? "支付时间" : "Paid at"} {date(o.paid_at)}</small>}
+                      <small>{o.id}</small>
                     </div>
                   ))
                 : "—"}

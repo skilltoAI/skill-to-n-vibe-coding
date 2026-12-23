@@ -563,6 +563,9 @@ async fn poll(app: AppHandle, mut a: Auth) {
             let requests = status["pairRequests"].take();
             {
                 let mut c = CLIENT.lock().unwrap();
+                if c.auth.as_ref().is_none_or(|x| x.session != a.session) {
+                    break;
+                }
                 if c.offline {
                     c.error.clear();
                     c.offline = false;
@@ -830,6 +833,7 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
                 json!({})
             };
             s["signed"] = json!(c.auth.is_some());
+            s["offline"] = json!(c.offline);
             s["error"] = json!(c.error);
             s["connecting"] = json!(c.auth.is_some() && c.snapshot.is_null());
             let mut slots = Vec::new();

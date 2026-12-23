@@ -34,10 +34,14 @@ pub fn register(c: &Connection, sub: &str, name: &str) -> Result<()> {
     Ok(())
 }
 pub fn current(c: &Connection, sub: &str) -> Result<V> {
+    current_at(c, sub, now() as i64)
+}
+
+fn current_at(c: &Connection, sub: &str, at: i64) -> Result<V> {
     let r = rows(
         c,
-        "SELECT plan,start,until,source FROM periods WHERE sub=? AND start<=unixepoch() AND until>unixepoch() ORDER BY plan DESC LIMIT 1",
-        [sub],
+        "SELECT plan,start,until,source FROM periods WHERE sub=?1 AND start<=?2 AND until>?2 ORDER BY plan DESC LIMIT 1",
+        (sub, at),
     )?;
     Ok(if r[0].is_null() {
         json!({"plan":"none","until":0,"source":""})
@@ -45,6 +49,82 @@ pub fn current(c: &Connection, sub: &str) -> Result<V> {
         r[0].clone()
     })
 }
+
+#[derive(Default, serde::Serialize)]
+struct PeriodDates {
+    expires_at: Option<i64>,
+    last_expired_at: Option<i64>,
+    next_start_at: Option<i64>,
+}
+
+fn period_dates(c: &Connection, sub: Option<&str>, at: i64) -> Result<HashMap<String, PeriodDates>> {
+    let scope = if sub.is_some() { " AND sub=?" } else { "" };
+    let mut stmt = c.prepare(&format!(
+        "SELECT sub,start,until FROM periods WHERE start<until{scope} ORDER BY sub,start"
+    ))?;
+    let mut periods = stmt.query(rusqlite::params_from_iter(sub))?;
+    let mut users = HashMap::<String, PeriodDates>::new();
+    while let Some(row) = periods.next()? {
+        let dates = users.entry(row.get(0)?).or_default();
+        let start: i64 = row.get(1)?;
+        let until: i64 = row.get(2)?;
+        if until <= at {
+            dates.last_expired_at = dates.last_expired_at.max(Some(until));
+        } else if start <= dates.expires_at.unwrap_or(at) {
+            dates.expires_at = dates.expires_at.max(Some(until));
+        } else if dates.next_start_at.is_none() {
+            dates.next_start_at = Some(start);
+        }
+    }
+    Ok(users)
+}
+
+pub fn status(c: &Connection, sub: &str) -> Result<(V, V)> {
+    let at = now() as i64;
+    let dates = period_dates(c, Some(sub), at)?.remove(sub).unwrap_or_default();
+    Ok((current_at(c, sub, at)?, serde_json::to_value(dates)?))
+}
+
+pub fn admin_users(c: &Connection) -> Result<V> {
+    let at = now() as i64;
+    let mut dates = period_dates(c, None, at)?;
+    let mut users = rows(
+        c,
+        "WITH payments AS (
+            SELECT sub, sum(CASE WHEN state='paid' THEN amount_fen ELSE 0 END) AS paid_fen,
+                sum(state='paid') AS paid_count, sum(state='pending') AS pending_count,
+                sum(state='refunded') AS refunded_count,
+                max(CASE WHEN state='paid' THEN paid_at END) AS last_paid_at
+            FROM orders WHERE state IN ('paid','pending','refunded') GROUP BY sub
+        ) SELECT u.sub,u.name,u.enabled,u.policy,p.plan AS membership_plan,
+            CASE WHEN p.source IN ('trial','gift') THEN p.source
+                WHEN p.id IS NOT NULL THEN 'purchase' END AS membership_source,
+            p.until AS membership_period_until, coalesce(o.paid_fen,0) AS paid_fen,
+            coalesce(o.paid_count,0) AS paid_count, coalesce(o.pending_count,0) AS pending_count,
+            coalesce(o.refunded_count,0) AS refunded_count,o.last_paid_at
+        FROM users u LEFT JOIN payments o ON o.sub=u.sub
+        LEFT JOIN periods p ON p.id=(SELECT id FROM periods WHERE sub=u.sub
+            AND start<=?1 AND until>?1 ORDER BY plan DESC LIMIT 1)",
+        [at],
+    )?;
+    for user in users.as_array_mut().unwrap() {
+        let dates = dates.remove(field(user, "sub")?).unwrap_or_default();
+        user["membership_status"] = json!(if dates.expires_at.is_some() {
+            "active"
+        } else if dates.next_start_at.is_some() {
+            "scheduled"
+        } else if dates.last_expired_at.is_some() {
+            "expired"
+        } else {
+            "none"
+        });
+        user["membership_expires_at"] = json!(dates.expires_at);
+        user["membership_last_expired_at"] = json!(dates.last_expired_at);
+        user["membership_next_start_at"] = json!(dates.next_start_at);
+    }
+    Ok(users)
+}
+
 pub fn allows(c: &Connection, sub: &str, route: &str) -> Result<()> {
     let p = current(c, sub)?;
     ensure!(
