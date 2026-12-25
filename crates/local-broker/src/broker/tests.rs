@@ -59,7 +59,12 @@ fn incoming(
     // Stand in for the outer authenticated desktop bridge in these embedded-broker tests.
     let bridge = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = bridge.local_addr().unwrap().port();
-    let _admission = airhand_link::enterprise::grant(port, false);
+    let _admission = airhand_link::enterprise::grant_policy(
+        port, false, Arc::default(),
+        airhand_link::enterprise::ClipboardPolicy {
+            direct:false, upload:true, download:true, extended:true,
+        },
+    );
     airhand_link::enterprise::register(session_id, port);
     let (kick_tx, kick) = watch::channel(ByeReason::Kicked);
     let inc = Incoming {
@@ -226,18 +231,7 @@ async fn start_cfg(cfg: Config) -> (Arc<Broker>, LinkConfig) {
     (broker, cfg)
 }
 
-#[tokio::test]
-async fn a_signal_version_mismatch_cannot_register() {
-    let (server, cert) = test_endpoint();
-    let addr = server.local_addr().unwrap();
-    let broker = Broker::new(test_config(None)).unwrap();
-    let b = broker.clone();
-    let task = tokio::spawn(async move {
-        while let Some(c) = server.accept().await {
-            tokio::spawn(b.clone().handle_incoming(c));
-        }
-    });
-
+fn test_client(cert:CertificateDer<'static>)->quinn::Endpoint {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cert).unwrap();
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
@@ -252,6 +246,62 @@ async fn a_signal_version_mismatch_cannot_register() {
     let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
     client.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
 
+    client
+}
+
+#[tokio::test]
+async fn clipboard_budget_tracks_the_authenticated_route() {
+    let (server, cert) = test_endpoint();
+    let addr = server.local_addr().unwrap();
+    let broker = Broker::new(Config {file_limit:Some(0),..test_config(None)}).unwrap();
+    let b = broker.clone();
+    let task = tokio::spawn(async move {
+        while let Some(c) = server.accept().await {
+            tokio::spawn(b.clone().handle_incoming(c));
+        }
+    });
+
+    let client=test_client(cert);
+    for (direct, v2, expected) in [
+        (true, Some(true), None),
+        (false, Some(true), Some(80u64 << 20)),
+        (true, None, Some(0)),
+    ] {
+        let _guard = airhand_link::enterprise::grant_policy(
+            client.local_addr().unwrap().port(), false, Arc::default(),
+            airhand_link::enterprise::ClipboardPolicy {
+                direct, extended:true, upload:true, download:true,
+            },
+        );
+        let conn=client.connect(addr,"airhand").unwrap().await.unwrap();
+        let (mut send,mut recv)=conn.open_bi().await.unwrap();
+        let hello=ClientHello {
+            clipboard_v2:v2,
+            ..ClientHello::new(Role::Controller,"test".into(),"test".into())
+        };
+        send.write_all(&framing::encode(&hello)).await.unwrap();
+        let reply:ServerHello=timeout(
+            Duration::from_secs(3),read_msg(&mut recv, MAX_SIGNAL_MSG, &mut Vec::new())
+        ).await.unwrap().unwrap().unwrap();
+        assert_eq!(reply.file_limit,expected);
+        conn.close(0u32.into(), b"done");
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_signal_version_mismatch_cannot_register() {
+    let (server, cert) = test_endpoint();
+    let addr = server.local_addr().unwrap();
+    let broker = Broker::new(test_config(None)).unwrap();
+    let b = broker.clone();
+    let task = tokio::spawn(async move {
+        while let Some(c) = server.accept().await {
+            tokio::spawn(b.clone().handle_incoming(c));
+        }
+    });
+
+    let client=test_client(cert);
     for version in [SIGNAL_VERSION - 1, SIGNAL_VERSION + 1] {
         let conn = client.connect(addr, "airhand").unwrap().await.unwrap();
         let (mut send, mut recv) = conn.open_bi().await.unwrap();
@@ -2002,22 +2052,13 @@ async fn clipboard_files_cross_the_relay_both_ways() {
     // 只有中转、一次粘贴超过了上限：取不到，控制端的界面知道为什么
     std::fs::write(dir.join("huge.bin"), vec![1u8; 500_000]).unwrap();
     host_files.offer(Arc::new(LocalFs::new(&[dir.join("huge.bin")])));
-    let SessionEvent::ClipboardFiles { clip, items } = next_event(&mut events, &|e| {
-        matches!(e, SessionEvent::ClipboardFiles { .. })
-    })
-    .await
-    else {
-        unreachable!()
-    };
-    let offer = svc.remote_files(sid, clip).unwrap();
-    let mut f = offer.open(items[0].path.clone(), items[0].size, items[0].mtime);
-    assert_eq!(read_all(&mut f).await, Err(FileError::TooLarge));
+    // The controller rejects the oversized manifest before handing it to the OS.
     let e = next_event(&mut events, &|e| {
         matches!(e, SessionEvent::FileError { .. })
     })
     .await;
     assert!(
-        matches!(&e, SessionEvent::FileError { name, error: FileError::TooLarge } if name == "huge.bin"),
+        matches!(&e, SessionEvent::FileError { name, error: FileError::TooLarge } if name == "Clipboard"),
         "{e:?}"
     );
     drop(session);

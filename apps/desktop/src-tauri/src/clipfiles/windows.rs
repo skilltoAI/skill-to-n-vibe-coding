@@ -684,6 +684,7 @@ mod tests {
     #[test]
     #[ignore]
     fn the_clipboard_offers_virtual_files() {
+        crate::clipboard::require_test_station();
         let f = fake(0xa1);
         apply(f.clone());
         wait_ready(&f);

@@ -558,10 +558,44 @@ impl Drop for ClipSync {
     }
 }
 
+#[cfg(all(test,windows))]
+pub(crate) fn require_test_station() {
+    use windows::Win32::{Foundation::HANDLE,System::StationsAndDesktops::*};
+    let mut name = [0u16; 256];
+    unsafe {
+        let station = GetProcessWindowStation().unwrap();
+        GetUserObjectInformationW(HANDLE(station.0), UOI_NAME, Some(name.as_mut_ptr().cast()),
+            std::mem::size_of_val(&name) as u32, None).unwrap();
+    }
+    let actual = String::from_utf16_lossy(&name[..name.iter().position(|&w|w==0).unwrap()]);
+    let expected = std::env::var("SNV_CLIPBOARD_TEST_STATION").expect("use scripts/clipboard-station.py");
+    assert!(expected.starts_with("SnvClipboardTest"));
+    assert_eq!(actual,expected,"refusing to modify an interactive clipboard");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    #[ignore = "replaces the system clipboard; use an isolated desktop"]
+    fn system_clipboard_utf8_boundary() {
+        #[cfg(windows)]
+        require_test_station();
+        let mut input = "界".repeat(MAX_CLIPBOARD_TEXT / 3);
+        input.push_str(&"x".repeat(MAX_CLIPBOARD_TEXT - input.len()));
+        assert!(retry_write(|| true, || set_text(&input).is_ok()));
+        let Some(Clip::LargeText { bytes, fingerprint }) = read_clip().unwrap() else {
+            panic!("missing 80 MiB UTF-8 clipboard content");
+        };
+        assert_eq!(bytes.len(), MAX_CLIPBOARD_TEXT);
+        assert!(bytes.as_ref() == input.as_bytes());
+        assert_eq!(fingerprint, hash(&input));
+        input.push('x');
+        assert!(retry_write(|| true, || set_text(&input).is_ok()));
+        assert!(read_clip().unwrap().is_none());
+    }
 
     #[tokio::test]
     async fn stalled_clipboard_read_is_shared_and_never_blocks_polling() {

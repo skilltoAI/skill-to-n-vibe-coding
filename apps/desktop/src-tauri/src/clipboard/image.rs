@@ -169,6 +169,20 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "large image memory and CPU regression test"]
+    fn large_png_roundtrip() {
+        let mut raw = vec![0; 4096 * 4096 * 4];
+        for chunk in raw.chunks_exact_mut(65536) {
+            rand::Rng::fill(&mut rand::rng(), chunk);
+        }
+        let pixels = ImageData { width:4096, height:4096, bytes:Cow::Owned(raw) };
+        let Some(Clip::Image {png,..}) = encode(&pixels) else {panic!("PNG encoding failed")};
+        assert!(png.len() > 32 << 20 && png.len() <= MAX_CLIPBOARD_PNG);
+        let decoded = decode(&png).unwrap();
+        assert!(decoded.bytes == pixels.bytes);
+    }
+
+    #[test]
     fn preserves_pixels_dimensions_alpha_and_echo_hash() {
         let pixels = ImageData {
             width: 2,
@@ -226,6 +240,8 @@ mod tests {
     #[test]
     #[ignore = "replaces the system clipboard; use an isolated desktop"]
     fn system_clipboard_roundtrips_a_bitmap() {
+        #[cfg(windows)]
+        super::super::require_test_station();
         let image = ImageData {
             width: 2,
             height: 1,
