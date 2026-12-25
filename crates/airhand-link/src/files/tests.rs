@@ -540,3 +540,27 @@ async fn clipboard_batch_boundary() {
         );
     }
 }
+
+#[tokio::test]
+async fn clipboard_80_mib_stream_integrity() {
+    let size = 80usize << 20;
+    let mut pair = pair(Some(size as u64)).await;
+    pair.giver.offer_text("x".repeat(size)).unwrap();
+    let offer = next_offer(&mut pair).await;
+    assert!(offer.utf8);
+    let mut file = offer.image().unwrap();
+    let mut total = 0;
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = tokio::time::timeout(Duration::from_secs(30), file.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        if n == 0 {
+            break;
+        }
+        assert!(buf[..n].iter().all(|v| *v == b'x'));
+        total += n;
+    }
+    assert_eq!(total, size);
+}

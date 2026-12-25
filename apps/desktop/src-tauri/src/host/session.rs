@@ -1286,6 +1286,9 @@ impl Platform for Desktop {
             },
             Tick::Clipboard => match self.clip.as_mut().and_then(ClipSync::poll) {
                 // 走大块通道：1 MiB 的剪贴板不挡控制消息。网络慢、前面排满了就丢掉这一次
+                Some(Clip::LargeText{bytes,..})=>{
+                    if let Some(f)=&self.files{f.offer_utf8(bytes);}
+                }
                 Some(Clip::Text(text)) if text.len()>airhand_proto::session::MAX_CLIPBOARD_TEXT => {
                     if let Some(f)=&self.files {f.offer_text(text);}
                 }

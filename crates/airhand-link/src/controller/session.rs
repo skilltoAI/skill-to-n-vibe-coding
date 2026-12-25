@@ -1157,6 +1157,7 @@ pub(super) async fn run(
         loop {
             tick.tick().await;
             if files_out.paused() {
+                shared.borrow_and_update();
                 continue;
             }
             if shared.has_changed().unwrap_or(false) {
@@ -1176,6 +1177,7 @@ pub(super) async fn run(
                 continue;
             }
             match got {
+                Clip::LargeText{bytes,..}=>{files_out.offer_utf8(bytes);}
                 Clip::Text(text) => {
                     files_out.withdraw();
                     if text.len() > airhand_proto::session::MAX_CLIPBOARD_TEXT {

@@ -157,6 +157,8 @@ impl crate::files::Peer for ControllerPeer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Clip {
     Text(String),
+    /// One shared UTF-8 buffer for all enabled desktops.
+    LargeText { bytes:Bytes, fingerprint:u64 },
     /// 图片本身：多个会话共用一次后台 PNG 编码与像素哈希（哈希只用来抑制本机回声，不发给对方）。
     Image {
         png: Bytes,
@@ -881,7 +883,7 @@ impl ControllerService {
                     c.store(enabled, Ordering::Relaxed);
                     if !enabled {
                         // 不让正在取回的图片在关闭同步之后才写进本机剪贴板。
-                        s.files.remote_cleared();
+                        s.files.reset();
                     }
                 }
                 return Ok(());

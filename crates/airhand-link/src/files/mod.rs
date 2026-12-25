@@ -164,7 +164,10 @@ impl Files {
         if text.len() > airhand_proto::files::MAX_CLIPBOARD_UTF8 {
             return None;
         }
-        let data = image::Png::new(text.into_bytes().into())?;
+        self.offer_utf8(text.into_bytes().into())
+    }
+    pub fn offer_utf8(&self, bytes: bytes::Bytes) -> Option<u32> {
+        let data = image::Png::new(bytes)?;
         serve::offer(&self.0, Arc::new(data), false, true)
     }
 
@@ -307,7 +310,7 @@ impl Files {
         self.0.paused.load(Ordering::Acquire)
     }
 
-    fn reset(&self) {
+    pub(crate) fn reset(&self) {
         serve::close(&self.0);
         fetch::close(&self.0);
         self.0.pending.send_replace(None);

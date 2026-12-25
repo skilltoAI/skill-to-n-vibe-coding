@@ -18,6 +18,14 @@ struct Window {
 static WINDOWS: LazyLock<Mutex<HashMap<String, Window>>> = LazyLock::new(Default::default);
 static INBOX: Mutex<VecDeque<V>> = Mutex::new(VecDeque::new());
 static URL: OnceLock<String> = OnceLock::new();
+static CACHE: OnceLock<u64> = OnceLock::new();
+pub fn cache_dir() -> std::path::PathBuf {
+    CACHE
+        .get()
+        .copied()
+        .map(crate::ephemeral::window_dir)
+        .unwrap_or_else(crate::ephemeral::new_dir)
+}
 pub fn child() -> bool {
     std::env::args().nth(1).as_deref() == Some("--device-window")
 }
@@ -88,6 +96,8 @@ pub async fn open(
         let mut pipe = proc.stdin.take().unwrap();
         let output = proc.stdout.take().unwrap();
         let key = target.clone();
+        // WebView2 may keep the user-data directory locked until the window process exits.
+        let cache = rand::random::<u64>();
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(output)
                 .lines()
@@ -106,6 +116,8 @@ pub async fn open(
                 }
             }
             let _ = proc.wait();
+            #[cfg(not(target_os = "macos"))]
+            crate::ephemeral::remove_in_background(crate::ephemeral::window_dir(cache));
             let mut map = WINDOWS.lock().unwrap();
             if map.get(&key).is_some_and(|w| w.pid == pid) {
                 let w = map.remove(&key).unwrap();
@@ -117,7 +129,7 @@ pub async fn open(
         });
         let token = format!("/{:032x}", rand::random::<u128>());
         let origin = base.rsplit_once('/').unwrap().0;
-        writeln!(pipe, "{origin}{token}")?;
+        writeln!(pipe, "{cache} {origin}{token}")?;
         map.insert(
             target.clone(),
             Window {
@@ -144,9 +156,13 @@ pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let input = std::io::stdin();
         let mut lines = input.lock().lines();
-        if let Some(Ok(url)) = lines.next() {
-            if url.starts_with("ws://127.0.0.1:") {
-                let _ = URL.set(url);
+        if let Some(Ok(first)) = lines.next() {
+            if let Some((id, url)) = first.split_once(' ')
+                && let Ok(cache) = id.parse::<u64>()
+                && url.starts_with("ws://127.0.0.1:")
+            {
+                let _ = CACHE.set(cache);
+                let _ = URL.set(url.to_owned());
                 crate::show_console_window(&app);
                 for line in lines.map_while(|r| r.ok()) {
                     let Ok(v) = serde_json::from_str::<V>(&line) else {
@@ -160,6 +176,9 @@ pub fn start(app: AppHandle) {
                     INBOX.lock().unwrap().push_back(v);
                 }
             }
+        }
+        if let Some(w) = app.get_webview_window(crate::CONSOLE) {
+            let _ = w.destroy();
         }
         app.exit(0);
     });

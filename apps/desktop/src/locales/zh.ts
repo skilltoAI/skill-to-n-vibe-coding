@@ -457,7 +457,7 @@ export default {
   "session.clipSyncHintWeb": "对方复制的文本会复制到这里；这里复制的文本在回到本页面时发过去（浏览器询问时请允许访问剪贴板）",
   "session.clipType": "以键盘输入方式发送剪贴板",
   "session.clipTypeHint": "适用于登录框等禁止粘贴的地方",
-  "session.clipFilesHint": "文件按权限在粘贴时传输。直连不限大小，中转每批 80 MiB。远端复制文件请使用授权目录 skillto-n-vibe。",
+  "session.clipFilesHint": "文件按权限在粘贴时传输。直连不限大小，中转每批 80 MiB。远端复制文件请使用授权目录 skillto-n-vibe。Mac 请从菜单栏选择「接收文件到…」。",
   "session.clipFilesHintWeb": "这里复制的文件：在画面上粘贴，或者拖到画面上（文件夹只能拖），再到对方那里粘贴；对方复制的文件会提示下载",
   "session.remoteFiles": (p) => `对方复制了 ${p.n} 项：${p.names}`,
   "session.download": "下载",

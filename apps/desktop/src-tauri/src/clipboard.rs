@@ -86,6 +86,7 @@ fn hash(value: impl Hash) -> u64 {
 fn hash_clip(c: &Clip) -> u64 {
     match c {
         Clip::Text(t) => hash(t),
+        Clip::LargeText{fingerprint,..}=>*fingerprint,
         Clip::Image { pixel_hash, .. } => *pixel_hash,
         Clip::Files(paths) => hash(("files", paths)),
     }
@@ -148,6 +149,10 @@ fn read_content() -> Result<Option<Clip>, arboard::Error> {
         Err(e) => return Err(e),
     }
     match get_text() {
+        Ok(t) if t.len()>MAX_CLIPBOARD_TEXT=>Ok(None),
+        Ok(t) if t.len()>airhand_proto::session::MAX_CLIPBOARD_TEXT=>Ok(Some(Clip::LargeText{
+            fingerprint:hash(&t),bytes:t.into_bytes().into()
+        })),
         Ok(t) => Ok(Some(Clip::Text(t))),
         Err(arboard::Error::ContentNotAvailable) => Ok(None),
         Err(e) => Err(e),
@@ -419,6 +424,7 @@ impl ClipboardReader {
                 let clip = read().map(|clip| {
                     clip.filter(|c| match c {
                         Clip::Text(t) => !t.is_empty() && t.len() <= MAX_CLIPBOARD_TEXT,
+                        Clip::LargeText{bytes,..}=>bytes.len()<=MAX_CLIPBOARD_TEXT,
                         Clip::Image { .. } => true, // 编码时已检查大小
                         Clip::Files(f) => !f.is_empty(),
                     })

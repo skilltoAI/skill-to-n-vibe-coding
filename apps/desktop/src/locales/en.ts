@@ -446,7 +446,7 @@ const en: Record<MsgKey, Msg> = {
     "Text copied on the remote computer is copied here. Text copied here is sent when you come back to this page (allow clipboard access when the browser asks)",
   "session.clipType": "Type clipboard as keystrokes",
   "session.clipTypeHint": "For login boxes and other places that block pasting",
-  "session.clipFilesHint": "Files transfer on paste with permission. Direct transfers have no size cap. Relay batches are limited to 80 MiB. Copy remote files from the authorized skillto-n-vibe folder.",
+  "session.clipFilesHint": "Files transfer on paste with permission. Direct transfers have no size cap. Relay batches are limited to 80 MiB. Copy remote files from the authorized skillto-n-vibe folder. On Mac, choose “Receive files to…” in the menu bar.",
   "session.clipFilesHintWeb":
     "Files copied here: paste them on the remote screen or drag them onto it (folders can only be dragged), then paste over there. Files copied on the remote computer can be downloaded",
   "session.remoteFiles": (p) => `The remote computer copied ${p.n} ${plural(p.n, "item", "items")}: ${p.names}`,

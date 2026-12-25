@@ -24,7 +24,10 @@ const PROCESS_PREFIX: &str = "airhand-run-";
 /// 控制台 WebView 的数据目录（Windows / Linux；macOS 的 WKWebView 不需要）。
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn new_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("{PREFIX}{:016x}", rand::random::<u64>()))
+    window_dir(rand::random())
+}
+pub fn window_dir(id:u64)->PathBuf{
+    std::env::temp_dir().join(format!("{PREFIX}{id:016x}"))
 }
 
 /// 本进程专用的目录（托盘图标、GStreamer 缓存）：优先放在 `XDG_RUNTIME_DIR`（内存盘、仅本用户可见），

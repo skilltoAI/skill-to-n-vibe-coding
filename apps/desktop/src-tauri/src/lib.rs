@@ -294,7 +294,7 @@ fn show_console_window(app: &AppHandle) {
         // macOS 的 WKWebView 没有这个概念，隐私模式下不保存网页数据（WebKit 自己在系统临时目录里建的目录见 ephemeral）
         #[cfg(not(target_os = "macos"))]
         let builder = {
-            let dir = ephemeral::new_dir();
+            let dir = device_window::cache_dir();
             app.state::<AppState>()
                 .webview_dirs
                 .lock()
