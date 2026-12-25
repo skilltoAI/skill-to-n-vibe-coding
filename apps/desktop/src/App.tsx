@@ -1,3 +1,4 @@
+import { deviceWindow, receiveSessions } from "./lib/deviceWindow";
 import { mountAI } from "./lib/automation";
 import { lazy, Suspense, useEffect, useRef } from "react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
@@ -57,7 +58,7 @@ function shortcut(e: KeyboardEvent): boolean {
 }
 
 function Main() {
-  useEffect(mountAI, []);
+  useEffect(deviceWindow ? receiveSessions : mountAI, []);
   const view = useStore((s) => s.view);
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
@@ -66,7 +67,7 @@ function Main() {
     const unVisibility = watchVisibility(document, store.setConsoleHidden, api.frame?.visibilityWindow());
     const unLang = api.onLangChanged(setLang);
     let live = true;
-    void Promise.all([api.appInfo(), api.serverSettings?.get().catch((e) => {
+    if(!deviceWindow) void Promise.all([api.appInfo(), api.serverSettings?.get().catch((e) => {
       console.warn("can't load relay servers", e);
       return undefined;
     })]).then(([info, cfg]) => {
@@ -84,7 +85,7 @@ function Main() {
     void loadDevices();
     void supportedDecoders().then(store.setDecoders);
     // 关闭窗口（标题栏的关闭按钮、任务栏、Alt+F4、macOS 的红灯）：有会话时先确认
-    const unClose = api.frame?.onCloseRequested(allowClose);
+    const unClose = api.frame?.onCloseRequested(()=>deviceWindow && !store.get().sessions.some(s=>s.kind==="terminal" && s.state!=="closed") || allowClose());
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const { view, confirm } = store.get();
@@ -144,7 +145,8 @@ function Main() {
     wasImmersive.current = immersive;
   }, [immersive]);
 
-  const active = sessions.find((s) => s.id === view);
+  const active = sessions.find((s) => s.id === view) ?? (deviceWindow ? sessions.find(s=>s.state!=="closed") : undefined);
+  useEffect(()=>{if(deviceWindow && active && active.id!==view) store.setView(active.id)},[active,view]);
 
   return (
     <div className={`app ${immersive ? "immersive" : ""}`}>
@@ -161,7 +163,7 @@ function Main() {
         ) : active ? (
           <SessionView key={active.id} s={active} />
         ) : (
-          <Company />
+          deviceWindow ? <div role="status" style={{margin:"auto"}}>正在连接远程设备…</div> : <Company />
         )}
       </main>
       <ConfirmDialog />

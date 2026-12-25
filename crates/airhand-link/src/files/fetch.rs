@@ -82,6 +82,7 @@ pub struct RemoteOffer {
     clip: u32,
     items: Arc<Vec<FileEntry>>,
     png: bool,
+    pub utf8:bool,
 }
 
 impl std::fmt::Debug for RemoteOffer {
@@ -134,6 +135,7 @@ pub(super) fn offered(
         clip,
         items: Arc::new(items),
         png,
+        utf8:false,
     }
 }
 

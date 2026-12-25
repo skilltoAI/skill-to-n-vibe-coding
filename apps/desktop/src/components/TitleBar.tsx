@@ -7,6 +7,7 @@
 // macOS 上最左边是系统的红绿灯按钮，右边没有窗口按钮。
 // 空白处靠 Tauri 的 data-tauri-drag-region="deep" 拖动窗口：可交互的按钮不会触发拖动。
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { deviceWindow } from "../lib/deviceWindow";
 import { api } from "../lib/api";
 import { closeTab, fmtCode } from "../lib/actions";
 import { setLang, useLang, useT } from "../lib/i18n";
@@ -47,12 +48,12 @@ export function TitleBar() {
   return (
     <header className={`titlebar ${landing ? "landing" : ""} ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""}`} data-tauri-drag-region="deep">
       <TabStrip />
-      <div className="title-actions">
+      {!deviceWindow && <div className="title-actions">
         <ControlledIndicator />
         <ServerIndicator />
         <LanguageButton />
         <SettingsButton />
-      </div>
+      </div>}
       {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}
     </header>
   );
@@ -146,7 +147,7 @@ function TabStrip() {
   return (
     <nav className="tabstrip" ref={strip} aria-label={t("tabs.label")}>
       {/* 主页：Logo 就是它的图标，正在连接时转圈 */}
-      <button
+      {!deviceWindow && <button
         type="button"
         aria-current={view === "home" ? "page" : undefined}
         className={`tab home-tab ${view === "home" ? "active" : ""}`}
@@ -157,7 +158,7 @@ function TabStrip() {
         <span className="tab-icon">{busy ? <span className="spinner tiny" /> : <Logo size={sessions.length ? 18 : 26} />}</span>
         <span className="tab-title">{sessions.length ? t("tabs.home") : "skillto-n-vibe"}</span>
         {web && !sessions.length && <span className="web-label">{t("tabs.web")}</span>}
-      </button>
+      </button>}
       {grid && (
         <button
           type="button"
@@ -176,7 +177,7 @@ function TabStrip() {
       {sessions.map((s) => (
         <SessionTab key={s.id} s={s} active={view === s.id} onPress={press} />
       ))}
-      {sessions.length > 0 && (
+      {!deviceWindow && sessions.length > 0 && (
         <button type="button" className="tab-add" title={newTip} aria-label={newTip} onMouseDown={keepFocus} onClick={store.goHome}>
           <IconPlus size={16} />
         </button>

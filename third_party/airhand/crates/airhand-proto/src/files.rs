@@ -54,7 +54,8 @@ use crate::framing::PREFIX;
 use crate::handshake::SEAL_OVERHEAD;
 
 /// 位图以一个内存里的 PNG 文件公告；限制自动取回的大小（普通文件不受这个限制）。
-pub const MAX_CLIPBOARD_PNG: usize = 32 * 1024 * 1024;
+pub const MAX_CLIPBOARD_PNG: usize = 80 * 1024 * 1024;
+pub const MAX_CLIPBOARD_UTF8: usize = 80 * 1024 * 1024;
 
 /// 文件流上一帧最多这么多字节的内容
 pub const CHUNK: usize = 256 * 1024;
@@ -172,6 +173,9 @@ impl FileEntry {
 /// 剪贴板里的文件（见模块说明）。变体的编号是线上的类型，不能改、不能复用
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub enum FileMsg {
+    /// UTF-8 data over a flow-controlled file stream, never exposed as a disk file.
+    #[n(9)]
+    TextOffer { #[n(0)] clip:u32, #[n(1)] size:u64 },
     /// 给的一方：剪贴板里有了这些文件（用户选中的那几项）。`clip` 由给的一方分配，一个会话里递增
     #[n(0)]
     Offer {
@@ -264,7 +268,7 @@ impl FileMsg {
     /// 走哪条通道：公告、列表可能很大，走大块通道；别的都很小
     pub fn lane(&self) -> SessionLane {
         match self {
-            FileMsg::Offer { .. } | FileMsg::Listing { .. } => SessionLane::Bulk,
+            FileMsg::TextOffer { .. } | FileMsg::Offer { .. } | FileMsg::Listing { .. } => SessionLane::Bulk,
             FileMsg::Ready { .. }
             | FileMsg::List { .. }
             | FileMsg::Fetch { .. }

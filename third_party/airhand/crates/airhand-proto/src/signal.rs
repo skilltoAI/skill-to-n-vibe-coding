@@ -88,6 +88,8 @@ pub struct ClientHello {
     pub name: String,
     #[n(3)]
     pub os: String,
+    #[n(4)]
+    pub clipboard_v2: Option<bool>,
 }
 
 impl ClientHello {
@@ -97,6 +99,7 @@ impl ClientHello {
             role,
             name,
             os,
+            clipboard_v2:Some(true),
         }
     }
 }

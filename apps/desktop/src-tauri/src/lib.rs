@@ -22,6 +22,7 @@ mod i18n;
 #[cfg(target_os = "macos")]
 mod awdl;
 mod clipboard;
+mod device_window;
 mod clipfiles;
 mod config;
 mod console;
@@ -280,6 +281,7 @@ fn show_console_window(app: &AppHandle) {
     let app = app.clone();
     let state = app.state::<AppState>();
     let theme = *state.theme.lock().unwrap();
+    let worker=device_window::child();
     let software_cursor = state.software_cursor.load(Ordering::Relaxed);
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
@@ -304,7 +306,7 @@ fn show_console_window(app: &AppHandle) {
             .title(console_title())
             // WebView 数据目录是临时的，建窗时注入当前语言、外观和软件光标偏好。
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor};",
+                "window.__SNV_DEVICE__ = {worker}; window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor};",
                 i18n::current().code(),
                 theme.code()
             ))
@@ -338,7 +340,7 @@ fn show_console_window(app: &AppHandle) {
                 }
                 let _ = w.set_focus();
             }
-            Err(e) => warn!("can't open the console: {e}"),
+            Err(e) => {warn!("can't open the console: {e}");if worker{app.exit(1);}},
         }
         app.state::<AppState>()
             .console_opening
@@ -448,7 +450,7 @@ fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
 
 fn on_console_destroyed(app: &AppHandle) {
     // 关掉控制台：控制端服务和它的会话停下。被控端照常运行
-    set_console_service(app, false);
+    if !device_window::any(){set_console_service(app, false);}
     // 弹出窗口里的画面是控制台画的，控制台没了它们也就没用了
     popout::close_all(app);
     #[cfg(target_os = "macos")]
@@ -808,6 +810,7 @@ fn app_info() -> AppInfo {
 /// 我的设备（配置文件里本账户的）
 #[tauri::command]
 async fn devices_load() -> Vec<devices::Device> {
+    if device_window::child(){return Vec::new()}
     tauri::async_runtime::spawn_blocking(devices::load)
         .await
         .unwrap_or_default()
@@ -820,6 +823,7 @@ async fn devices_save(
     state: tauri::State<'_, AppState>,
     devices: Vec<devices::Device>,
 ) -> Result<(), Problem> {
+    if device_window::child(){return Ok(())}
     let list = tauri::async_runtime::spawn_blocking(move || devices::for_file(devices))
         .await
         .map_err(Problem::failed)?
@@ -1016,6 +1020,7 @@ fn app_action(app: AppHandle, window: tauri::WebviewWindow, action: Action) {
 /// 控制台和控制端服务之间的 WebSocket 地址：会话、画面、声音都走它，不走 Tauri 的 IPC（见 [`console`]）
 #[tauri::command]
 async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<String, Problem> {
+    if let Some(url)=device_window::url(){return Ok(url)}
     state
         .console
         .get_or_try_init(|| console::listen(app.clone()))
@@ -1174,22 +1179,25 @@ pub fn run() {
     let update_target = update::Target::detect(service_mode, false);
     // 登录时自动启动的（Windows 的 Run 项带着它）：只在托盘里，不打开主窗口
     let background = std::env::args().skip(1).any(|a| a == BACKGROUND_ARG);
-    let Some(instance) = single_instance::acquire(!background) else {
+    let worker=device_window::child();
+    let instance=if worker {None} else {single_instance::acquire(!background)};
+    if !worker && instance.is_none() {
         // 已经有一个实例在运行（托盘里）：请它打开主窗口（用户打开的话），这一个退出
         return;
     };
     // 配置文件由本进程维护（Windows 安装版由服务里的被控端维护，见 winsvc::agent）：
     // 不存在时按默认配置生成，运行中被删掉了也会重新生成
-    let _local = config::link();
+    if !worker { let _local = config::link();
     if !service_mode {
         if let Err(e) = config::ensure_file() {
             warn!("can't create the configuration file: {e:#}");
         }
         config::keep_file();
     }
+    }
     // 仅为当前用户安装：按 config.toml 设置登录时自动启动（手动改过配置文件的话以文件为准，也顺带更新程序的位置）
     #[cfg(windows)]
-    let user_autostart = user_install.then(|| {
+    let user_autostart = (user_install && !worker).then(|| {
         let on = config::settings().autostart;
         if let Err(e) = winsvc::user::apply_autostart(on) {
             warn!("can't apply the autostart setting: {e:#}");
@@ -1198,9 +1206,9 @@ pub fn run() {
     });
     enable_dpi_awareness();
     // 先清理上次残留的目录，再创建本次的（同一个前缀）
-    ephemeral::sweep_stale();
+    if !worker {ephemeral::sweep_stale();}
     #[cfg(target_os = "macos")]
-    if let Err(e) = host::mic::cleanup_stale() {
+    if !worker && let Err(e) = host::mic::cleanup_stale() {
         warn!("removing a stale virtual microphone: {e}");
     }
     #[cfg(target_os = "linux")]
@@ -1214,7 +1222,7 @@ pub fn run() {
     #[cfg(windows)]
     hub.send_modify(|s| s.user_autostart = user_autostart);
     #[cfg(target_os = "macos")]
-    clipfiles::macos::init(&hub);
+    if !worker {clipfiles::macos::init(&hub);}
     #[cfg(target_os = "macos")]
     awdl::init(&hub);
     let app = tauri::Builder::default()
@@ -1236,6 +1244,7 @@ pub fn run() {
             _ => PermissionResponse::Default,
         })
         .invoke_handler(tauri::generate_handler![
+            device_window::device_event,
             company::company,
             console_url,
             set_language,
@@ -1267,6 +1276,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            if worker {device_window::start(handle);return Ok(())}
             if !service_mode {company::automation::start(handle.clone());}
             // macOS：第一次从"应用程序"文件夹运行（在 login_item_startup 记下 autostart 之前看）
             #[cfg(target_os = "macos")]
@@ -1360,6 +1370,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             if window.label() == CONSOLE && matches!(event, WindowEvent::Destroyed) {
                 on_console_destroyed(window.app_handle());
+                if device_window::child(){window.app_handle().exit(0);}
             }
         })
         .build(tauri::generate_context!())
@@ -1367,19 +1378,19 @@ pub fn run() {
     // 用户又打开了一次 skillto-n-vibe（这一个已经在托盘里运行）：打开主窗口
     {
         let h = app.handle().clone();
-        instance.on_activate(move || {
+        if let Some(instance)=&instance {instance.on_activate(move || {
             let handle = h.clone();
             let _ = h.run_on_main_thread(move || open_console(&handle));
-        });
+        });}
     }
     // 单实例一直占到进程退出。仅为当前用户安装时交给下面的检查：运行中别的用户为所有用户安装了 skillto-n-vibe 的话，
     // 这一份让开，那时提前放开
     #[cfg(windows)]
-    let instance = if user_install {
-        watch_service_installed(app.handle().clone(), instance);
+    let instance = if user_install && !worker {
+        watch_service_installed(app.handle().clone(), instance.unwrap());
         None
     } else {
-        Some(instance)
+        instance
     };
     let _instance = instance;
     // macOS：启动后只有菜单栏图标，程序坞里没有图标；打开主窗口时才显示。
@@ -1409,8 +1420,9 @@ pub fn run() {
             }
             // 还有远程控制就当它结束了：先锁屏（见 host::ending），
             // 再让虚拟显示器恢复原样（被控端在本进程里运行时；没用过它就什么也不做）
-            host::ending::shutdown();
-            host::virtual_display::shutdown();
+            device_window::clear();
+            if !device_window::child(){host::ending::shutdown();
+            host::virtual_display::shutdown();}
             popout::close_all(app);
             if let Some(w) = app.get_webview_window(CONSOLE) {
                 let _ = w.destroy();
@@ -1420,11 +1432,11 @@ pub fn run() {
                 ephemeral::remove_with_retry(&d, Duration::from_secs(3));
             }
             #[cfg(target_os = "macos")]
-            if let Err(e) = clipfiles::macos::shutdown() {
+            if !device_window::child() && let Err(e) = clipfiles::macos::shutdown() {
                 warn!("cleaning up received files: {e}");
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if let Err(e) = host::mic::shutdown() {
+            if !device_window::child() && let Err(e) = host::mic::shutdown() {
                 warn!("stopping the virtual microphone: {e}");
             }
             // Linux：对方复制的文件所在的 FUSE 文件系统。挂载在静态变量里，退出时不会自己卸

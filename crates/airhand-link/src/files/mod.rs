@@ -16,6 +16,7 @@
 //! 会话结束时调用 [`Files::close`]：给到一半的、取到一半的都停下（之后的读都是 [`FileError::Closed`]）。
 
 mod fetch;
+mod forward;
 mod image;
 mod local;
 mod serve;
@@ -100,6 +101,8 @@ pub(crate) struct Inner {
     notices: Mutex<Option<mpsc::UnboundedSender<FileNotice>>>,
     closed: watch::Sender<bool>,
     paused: AtomicBool,
+    send_files: AtomicBool,
+    receive_files: AtomicBool,
 }
 
 impl Files {
@@ -128,6 +131,8 @@ impl Files {
             notices: Mutex::default(),
             closed: watch::Sender::new(false),
             paused: AtomicBool::new(false),
+            send_files: AtomicBool::new(true),
+            receive_files: AtomicBool::new(true),
         });
         let task = OwnedTask(tokio::spawn(fetch::accept(inner.clone(), files)));
         (Self(inner), task)
@@ -143,13 +148,30 @@ impl Files {
     /// 本机剪贴板里有了这些文件：公告给对方（之前的公告作废，正在取的照样给完）。返回公告的编号；
     /// 一项都没有时不公告（`None`）
     pub fn offer(&self, provider: Arc<dyn Provider>) -> Option<u32> {
-        serve::offer(&self.0, provider, false)
+        if !self.0.send_files.load(Ordering::Acquire) {
+            return None;
+        }
+        serve::offer(&self.0, provider, false, false)
+    }
+    pub fn origin(&self, offer: &RemoteOffer) -> bool {
+        offer.key() >> 32 == self.0.id
+    }
+    pub fn restrict(&self, send: bool, receive: bool) {
+        self.0.send_files.store(send, Ordering::Release);
+        self.0.receive_files.store(receive, Ordering::Release);
+    }
+    pub fn offer_text(&self, text: String) -> Option<u32> {
+        if text.len() > airhand_proto::files::MAX_CLIPBOARD_UTF8 {
+            return None;
+        }
+        let data = image::Png::new(text.into_bytes().into())?;
+        serve::offer(&self.0, Arc::new(data), false, true)
     }
 
     /// 复制的是图片本身。与普通文件走相同的加密、流控和中转限额，但不用临时文件。
     pub fn offer_image(&self, png: bytes::Bytes) -> Option<u32> {
         let image = image::Png::new(png)?;
-        serve::offer(&self.0, Arc::new(image), true)
+        serve::offer(&self.0, Arc::new(image), true, false)
     }
 
     /// 本机剪贴板换成了别的（文字、清空了）：之前的公告不再是最新的（正在取的照样给完）
@@ -181,7 +203,42 @@ impl Files {
             return None;
         }
         match msg {
+            FileMsg::TextOffer { clip, size } => {
+                if !(1..=airhand_proto::files::MAX_CLIPBOARD_UTF8 as u64).contains(&size)
+                    || self.0.limit == Some(0)
+                {
+                    self.0.send(FileMsg::Ready { clip });
+                    return None;
+                }
+                let item = FileEntry {
+                    path: vec!["clipboard.png".into()],
+                    kind: FileKind::File,
+                    size,
+                    mtime: None,
+                    target: None,
+                };
+                let mut offer = fetch::offered(&self.0, clip, vec![item], true);
+                offer.utf8 = true;
+                return Some(offer);
+            }
             FileMsg::Offer { clip, items, png } => {
+                if (!png && !self.0.receive_files.load(Ordering::Acquire))
+                    || (png
+                        && !matches!(items.as_slice(),[i] if i.kind==FileKind::File && i.size>0 && i.size<=airhand_proto::files::MAX_CLIPBOARD_PNG as u64))
+                {
+                    self.0.send(FileMsg::Ready { clip });
+                    return None;
+                }
+                if let Some(limit) = self.0.limit
+                    && items
+                        .iter()
+                        .try_fold(0u64, |n, i| n.checked_add(i.size))
+                        .is_none_or(|n| n > limit)
+                {
+                    self.0.notice("Clipboard", FileError::TooLarge);
+                    self.0.send(FileMsg::Ready { clip });
+                    return None;
+                }
                 return Some(fetch::offered(&self.0, clip, items, png));
             }
             FileMsg::Ready { clip } => {

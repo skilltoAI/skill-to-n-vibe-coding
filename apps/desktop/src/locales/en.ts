@@ -441,12 +441,12 @@ const en: Record<MsgKey, Msg> = {
   "session.swapCtrlCommand": "Swap Ctrl and ⌘ Command",
   "session.clipboard": "Clipboard",
   "session.clipSync": "Two-way clipboard sync",
-  "session.clipSyncHint": "Copied text shows up on the other side automatically",
+  "session.clipSyncHint": "All synced desktops share the clipboard, including background windows. Text and images are limited to 80 MiB each.",
   "session.clipSyncHintWeb":
     "Text copied on the remote computer is copied here. Text copied here is sent when you come back to this page (allow clipboard access when the browser asks)",
   "session.clipType": "Type clipboard as keystrokes",
   "session.clipTypeHint": "For login boxes and other places that block pasting",
-  "session.clipFilesHint": "Copied files paste over too: they're transferred when pasted (folders as well)",
+  "session.clipFilesHint": "Files transfer on paste with permission. Direct transfers have no size cap. Relay batches are limited to 80 MiB. Copy remote files from the authorized skillto-n-vibe folder.",
   "session.clipFilesHintWeb":
     "Files copied here: paste them on the remote screen or drag them onto it (folders can only be dragged), then paste over there. Files copied on the remote computer can be downloaded",
   "session.remoteFiles": (p) => `The remote computer copied ${p.n} ${plural(p.n, "item", "items")}: ${p.names}`,
@@ -688,7 +688,7 @@ const en: Record<MsgKey, Msg> = {
   "fileError.denied": "permission denied",
   "fileError.changed": "it changed after it was copied, copy it again",
   "fileError.io": "a read error",
-  "fileError.tooLarge": "it's more than the relay server allows at once (everything goes through it when the two devices have no direct connection)",
+  "fileError.tooLarge": "Clipboard limit exceeded or peer unsupported. Relay batches allow 80 MiB. Check both client versions.",
   "fileError.expired": "the clipboard has changed since, copy it again",
   "fileError.invalid": "invalid request",
   "fileError.busy": "too many transfers at once, try again shortly",

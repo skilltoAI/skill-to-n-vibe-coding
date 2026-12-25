@@ -353,8 +353,13 @@ impl Broker {
         let lane = h.lane;
         let file = lane == SessionLane::File;
         // 文件流的上限（会话头之后的字节，见模块说明）：上限是 0 的服务器不转文件
-        let file_budget = file.then(|| self.cfg.file_limit.map(files::wire_size));
-        if file && self.cfg.file_limit == Some(0) {
+        let limit=if file {
+            self.sessions.lock().get(&session_id)
+             .and_then(|s|airhand_link::enterprise::policy(s.ctrl.1.remote_address().port()))
+             .map(|p|p.limit()).unwrap_or(self.cfg.file_limit)
+        }else{None};
+        let file_budget = file.then(|| limit.map(files::wire_size));
+        if file && limit == Some(0) {
             reject_with(recv, reset::RELAY_LIMIT);
             bail!("this server doesn't relay files");
         }

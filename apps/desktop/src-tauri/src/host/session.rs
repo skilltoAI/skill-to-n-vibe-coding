@@ -1286,6 +1286,9 @@ impl Platform for Desktop {
             },
             Tick::Clipboard => match self.clip.as_mut().and_then(ClipSync::poll) {
                 // 走大块通道：1 MiB 的剪贴板不挡控制消息。网络慢、前面排满了就丢掉这一次
+                Some(Clip::Text(text)) if text.len()>airhand_proto::session::MAX_CLIPBOARD_TEXT => {
+                    if let Some(f)=&self.files {f.offer_text(text);}
+                }
                 Some(Clip::Text(text)) => {
                     if let Some(f) = &self.files {
                         f.withdraw();
@@ -1302,6 +1305,7 @@ impl Platform for Desktop {
                 // 本机复制了文件：只发清单，控制端粘贴时才来取。
                 Some(Clip::Files(paths)) => {
                     if let Some(f) = self.files.clone()
+                        && crate::company::clipboard_paths(&paths).await
                         && let Some(provider) = super::clip_provider(paths).await
                     {
                         f.offer(provider);

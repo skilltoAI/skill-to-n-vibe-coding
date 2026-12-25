@@ -76,16 +76,31 @@ pub(super) struct Request {
     pub until: u64,
 }
 
-pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) -> Option<u32> {
+pub(super) fn offer(
+    inner: &Arc<Inner>,
+    provider: Arc<dyn Provider>,
+    png: bool,
+    utf8: bool,
+) -> Option<u32> {
     if inner.is_closed() {
         return None;
     }
-    let mut items = provider.items();
-    items.truncate(MAX_OFFER);
-    // 公告是一条大块通道上的消息：太长的（成千上万个很长的名字）去掉后面的
-    let budget = airhand_proto::MAX_BULK_MSG / 2;
-    while !items.is_empty() && encoded_len(&items) > budget {
-        items.truncate(items.len() * 3 / 4);
+    let items = provider.items();
+    if items.len() > MAX_OFFER
+        || inner.limit.is_some_and(|limit| {
+            items
+                .iter()
+                .try_fold(0u64, |n, i| n.checked_add(i.size))
+                .is_none_or(|n| n > limit)
+        })
+    {
+        inner.notice("Clipboard", FileError::TooLarge);
+        return None;
+    }
+    // Never silently transfer just a prefix of a batch.
+    if encoded_len(&items) > airhand_proto::MAX_BULK_MSG / 2 {
+        inner.notice("Clipboard", FileError::TooMany);
+        return None;
     }
     if items.is_empty() {
         return None;
@@ -111,7 +126,14 @@ pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) 
         clip
     };
     debug!(clip, items = items.len(), "offering clipboard files");
-    inner.send(FileMsg::Offer { clip, items, png });
+    inner.send(if utf8 {
+        FileMsg::TextOffer {
+            clip,
+            size: items[0].size,
+        }
+    } else {
+        FileMsg::Offer { clip, items, png }
+    });
     Some(clip)
 }
 
@@ -255,7 +277,7 @@ impl Offer {
         *self.relay_ok.get_or_init(|| {
             let mut total = 0u64;
             for item in &self.items {
-                total += item.size;
+                total = total.saturating_add(item.size);
                 if total > limit {
                     return false;
                 }
@@ -297,7 +319,7 @@ fn walk(
                     continue;
                 }
             }
-            total += e.size;
+            total = total.saturating_add(e.size);
             out.push(FileEntry { path, ..e });
             if out.len() > MAX_TREE {
                 return Err(FileError::TooMany);

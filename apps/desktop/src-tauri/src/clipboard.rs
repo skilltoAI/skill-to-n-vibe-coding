@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use airhand_link::controller::Clip;
 use airhand_link::files::RemoteOffer;
-use airhand_proto::session::MAX_CLIPBOARD_TEXT;
+use airhand_proto::files::MAX_CLIPBOARD_UTF8 as MAX_CLIPBOARD_TEXT;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
@@ -476,7 +476,7 @@ impl ClipSync {
         self.last_seq = seq;
         let clip = clip?;
         let h = hash_clip(&clip);
-        if self.synced.swap(h, Ordering::AcqRel) == h {
+        if self.synced.swap(0, Ordering::AcqRel) == h {
             return None;
         }
         Some((*clip).clone())

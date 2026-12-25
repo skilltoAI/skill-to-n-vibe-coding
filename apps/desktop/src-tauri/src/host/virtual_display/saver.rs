@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use airhand_proto::files::MAX_CLIPBOARD_PNG;
+const MAX_CLIPBOARD_PNG: usize = 32 << 20;
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;

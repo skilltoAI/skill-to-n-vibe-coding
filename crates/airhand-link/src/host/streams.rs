@@ -364,7 +364,12 @@ impl HostStreams {
     ) -> Result<(Self, Admitted)> {
         let session_id = inc.session_id;
         #[cfg(not(test))]
-        let terminal_only = crate::enterprise::consume(session_id).context("missing enterprise grant")?;
+        let (terminal_only, policy) =
+            crate::enterprise::take(session_id).context("missing enterprise grant")?;
+        #[cfg(not(test))]
+        let file_limit = policy.limit();
+        #[cfg(test)]
+        let file_limit = inc.file_limit;
         let conn = &inc.conn;
         let (mut inbox, registration) = inc.router.register(session_id);
         // 握手的回答写进本端的控制通道；控制端要等收到回答才开它的，用到时再等
@@ -380,7 +385,13 @@ impl HostStreams {
         )
         .await?;
         #[cfg(not(test))]
-        anyhow::ensure!(matches!((terminal_only, &r.intro.mode), (true, SessionMode::Terminal) | (false, SessionMode::Desktop)), "business not authorized");
+        anyhow::ensure!(
+            matches!(
+                (terminal_only, &r.intro.mode),
+                (true, SessionMode::Terminal) | (false, SessionMode::Desktop)
+            ),
+            "business not authorized"
+        );
         let admitted = Admitted {
             key: r.secured.peer,
             name: r.intro.name.chars().take(64).collect(),
@@ -456,13 +467,15 @@ impl HostStreams {
                     session_id,
                     paths.clone(),
                     secured.files,
-                    inc.file_limit,
+                    file_limit,
                     HostPeer(Mutex::new(Some(out.clone()))),
                     inbox.files,
                 )
             })
             .unzip();
         if let Some(files) = &files {
+            #[cfg(not(test))]
+            files.restrict(policy.download, policy.upload);
             files.set_paused(true);
         }
         let policy = RoutePolicy::RelayOnly;

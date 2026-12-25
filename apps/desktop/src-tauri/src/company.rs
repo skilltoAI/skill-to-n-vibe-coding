@@ -44,6 +44,7 @@ struct Client {
     inbound: HashMap<String, String>,
     vibe: HashMap<String, vibe_client::Link>,
     active: HashMap<String, tokio::task::AbortHandle>,
+    windows: HashMap<String,(String,String,String,String)>,
     media: HashMap<String, automation::media::Endpoint>,
     files: HashMap<String, Arc<Files>>,
     retry: HashMap<String, u64>,
@@ -141,6 +142,13 @@ fn secret(k: &str) -> Result<String> {
 fn root() -> Result<std::path::PathBuf> {
     Ok(dirs::home_dir().context("home")?.join("skillto-n-vibe"))
 }
+pub(crate) async fn clipboard_paths(paths:&[std::path::PathBuf])->bool{
+    let paths=paths.to_vec();
+    tokio::task::spawn_blocking(move||{
+        let Some(root)=root().ok().and_then(|p|p.canonicalize().ok()) else{return false};
+        !paths.is_empty() && paths.iter().all(|p|!p.is_symlink()&&p.canonicalize().is_ok_and(|p|p.starts_with(&root)))
+    }).await.unwrap_or(false)
+}
 fn mapping_path(a: &Auth) -> Result<std::path::PathBuf> {
     let name = if scoped(a) {
         format!("mappings-{}.json", hash(&json!([a.base, field(&a.session, "id")?]).to_string()))
@@ -186,7 +194,20 @@ fn grant(t: &Ticket, out: bool) -> Result<String> {
         secret("credential-version")?
     )))
 }
+pub(crate) fn end_device(id:String){
+ tauri::async_runtime::spawn(async move{
+ let Ok(a)=auth() else{return};
+ let job={
+    let mut c=CLIENT.lock().unwrap();
+    c.media.remove(&id);
+    c.windows.remove(&id);
+    c.active.remove(&id)
+ };
+ if let Some(job)=job {job.abort();let _=a.call("stop",&json!({"id":id})).await;}
+ });
+}
 fn close_all() {
+    crate::device_window::clear();
     automation::happy::clear();
     let mut c = CLIENT.lock().unwrap();
     c.generation += 1;
@@ -196,6 +217,7 @@ fn close_all() {
     c.vibe.clear();
     vibe_client::shutdown();
     c.files.clear();
+    c.windows.clear();
     c.media.clear();
     c.inbound.clear();
     c.temporary = None;
@@ -258,7 +280,7 @@ async fn incoming(app: AppHandle, a: Auth, t: Ticket) -> Result<()> {
             ensure!(h.remote_terminal == Some(true), "本机未开启终端")
         }
         serde_json::to_vec(
-            &json!({"automationV1":true,"code":format!("{:06}",h.code.context("本机未就绪")?),"pairing":h.pairing.as_ref().context("配对未就绪")?,"fingerprint":server.fingerprint}),
+            &json!({"automationV1":true,"clipboardV2":true,"code":format!("{:06}",h.code.context("本机未就绪")?),"pairing":h.pairing.as_ref().context("配对未就绪")?,"fingerprint":server.fingerprint}),
         )?
     } else {
         Vec::new()
@@ -413,14 +435,13 @@ async fn attach(t: Ticket, ch: Channel, generation: u64, host: Option<AppHandle>
             let info: V = serde_json::from_slice(&ch.info)?;
             let local = UdpSocket::bind("127.0.0.1:0").await?;
             let addr = local.local_addr()?.to_string();
-            let mut relays = config::relays::current();
-            relays.push(config::relays::Relay {
+            config::relays::add_ephemeral(config::relays::Relay {
                 name: t.request.target.clone(),
                 server: addr.clone(),
                 fingerprint: field(&info, "fingerprint")?.into(),
                 remembered: None,
             });
-            config::relays::apply(relays);
+
             socket = Some(local);
             ret = json!({"id":id,"extension":info["automationV1"],"code":info["code"],"pairing":info["pairing"],"server":addr});
         } else {
@@ -449,6 +470,19 @@ async fn attach(t: Ticket, ch: Channel, generation: u64, host: Option<AppHandle>
             }
         }
     }
+    let mut policy=airhand_link::enterprise::ClipboardPolicy::default();
+    if !out && kind=="desktop" {
+        policy.extended=true;
+        policy.direct=t.request.route=="direct";
+        if t.owner_secret.is_some(){
+            policy.upload=true;policy.download=true;
+        } else if t.request.credential.starts_with("v2-") {
+            if let Some(g)=access::records(&auth()?,"")?.into_iter().find(|g|g["id"]==t.request.credential){
+                policy.download=access::permits(&g,"files",None);
+                policy.upload=access::permits(&g,"upload",None);
+            }
+        }
+    }
     let mut c = CLIENT.lock().unwrap();
     ensure!(generation == c.generation);
     c.error.clear();
@@ -462,6 +496,9 @@ async fn attach(t: Ticket, ch: Channel, generation: u64, host: Option<AppHandle>
     let write = kind == "upload";
     let files = matches!(kind, "files" | "upload");
     let relay = ret["server"].as_str().map(String::from);
+    if let Some(addr)=&relay{
+        c.windows.insert(id.clone(), (t.request.target.clone(),kind.to_string(),t.request.route.clone(),addr.clone()));
+    }
     if media && out && ret["extension"] == true {
         c.media
             .insert(id.clone(), automation::media::Endpoint::new(&ch));
@@ -478,7 +515,15 @@ async fn attach(t: Ticket, ch: Channel, generation: u64, host: Option<AppHandle>
         c.inbound.insert(id.clone(), t.request.credential.clone());
     }
     let sid = id.clone();
+    struct Cleanup(Option<String>);
+    impl Drop for Cleanup{
+        fn drop(&mut self){
+            if let Some(server)=self.0.take(){config::relays::remove_ephemeral(&server);}
+        }
+    }
+    let cleanup=Cleanup(relay);
     let job = tokio::spawn(async move {
+        let _cleanup=cleanup;
         let r: Result<()> = async {
             if files {
                 let f = Arc::new(Files::new(ch, write));
@@ -492,7 +537,7 @@ async fn attach(t: Ticket, ch: Channel, generation: u64, host: Option<AppHandle>
             } else if media {
                 let session=Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let track=session.clone();
-                let stream=agent::udp_guarded(&ch,socket,port, move |p|airhand_link::enterprise::grant_tracked(p,term,track.clone()));
+                let stream=agent::udp_guarded(&ch,socket,port, move |p|airhand_link::enterprise::grant_policy(p,term,track.clone(),policy));
                 if let Some(app)=host{tokio::select!{v=stream=>v,v=automation::media::serve(&app,&ch,term,session)=>v}}else{stream.await}
             } else if datagram {
                 agent::udp(&ch, socket, port).await
@@ -501,12 +546,8 @@ async fn attach(t: Ticket, ch: Channel, generation: u64, host: Option<AppHandle>
             }
         }
         .await;
-        if let Some(server) = relay {
-            let mut list = config::relays::current();
-            list.retain(|item| item.server != server);
-            config::relays::apply(list);
-        }
         let mut c = CLIENT.lock().unwrap();
+        c.windows.remove(&sid);
         c.media.remove(&sid);
         c.files.remove(&sid);
         c.active.remove(&sid);
@@ -594,6 +635,7 @@ async fn poll(app: AppHandle, mut a: Auth) {
                         if let Some(f) = c.files.remove(&id) {
                             f.channel.conn.close(0u32.into(), b"revoked");
                         }
+                        c.windows.remove(&id);
                         if let Some(job) = c.active.remove(&id) {
                             job.abort();
                         }
@@ -745,7 +787,7 @@ pub async fn company(
     op: String,
     data: V,
 ) -> Result<V, String> {
-    if window.label() != crate::CONSOLE {
+    if crate::device_window::child() || window.label() != crate::CONSOLE {
         return Err("仅限主窗口".into());
     }
     let result = dispatch(app, &op, data).await;
@@ -980,6 +1022,18 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
             c.failed = 0;
             c.temporary = Some((pwd.clone(), now() + 600));
             Ok(json!({"code":pwd}))
+        }
+        "window.focus" => {
+            auth()?;
+            Ok(json!(crate::device_window::focus(field(&data,"target")?,field(&data,"kind")?)?))
+        }
+        "window.open" => {
+            auth()?;
+            let res=&data["res"];
+            let (target,kind,line,server)=CLIENT.lock().unwrap().windows.get(field(res,"id")?).cloned().context("会话已失效")?;
+            ensure!(server==field(res,"server")?,"会话不匹配");
+            crate::device_window::open(app,target,kind,line,res.clone()).await?;
+            Ok(V::Null)
         }
         "start" => {
             let mut r: Request = serde_json::from_value(data["request"].clone())?;

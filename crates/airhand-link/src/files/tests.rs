@@ -195,15 +195,16 @@ async fn clipboard_bitmap_and_copied_png_file_are_distinct() {
 
 #[tokio::test]
 async fn only_bounded_single_file_image_offers_can_be_fetched_as_images() {
-    let mut pair = pair(Some(1)).await;
+    let mut pair = pair(Some(3)).await;
     assert!(pair.giver.offer_image(bytes::Bytes::new()).is_none());
     pair.giver.offer_image(bytes::Bytes::from_static(b"png"));
     let offer = next_offer(&mut pair).await;
-    // 位图也遵守中转限额。
-    assert_eq!(
-        read_all(&mut offer.image().unwrap()).await,
-        Err(FileError::TooLarge)
+    assert!(
+        pair.giver
+            .offer_image(bytes::Bytes::from_static(b"1234"))
+            .is_none()
     );
+    assert_eq!(read_all(&mut offer.image().unwrap()).await.unwrap(), b"png");
     let entry = offer.items()[0].clone();
     for items in [
         vec![],
@@ -221,15 +222,12 @@ async fn only_bounded_single_file_image_offers_can_be_fetched_as_images() {
             ..entry
         }],
     ] {
-        let offer = pair
-            .taker
-            .handle(FileMsg::Offer {
-                clip: 2,
-                items,
-                png: true,
-            })
-            .unwrap();
-        assert!(offer.image().is_none());
+        let offer = pair.taker.handle(FileMsg::Offer {
+            clip: 2,
+            items,
+            png: true,
+        });
+        assert!(offer.is_none());
     }
 }
 
@@ -476,4 +474,69 @@ async fn blocking_reads_from_a_platform_thread() {
         .unwrap()
         .unwrap();
     assert!(got == data);
+}
+
+#[tokio::test]
+async fn clipboard_v2_text_and_two_hop_paste() {
+    let mut a = pair(None).await;
+    let text = "中".repeat(700_000);
+    a.giver.offer_text(text.clone()).unwrap();
+    let message = next_offer(&mut a).await;
+    assert!(message.utf8);
+    assert_eq!(
+        read_all(&mut message.image().unwrap()).await.unwrap(),
+        text.as_bytes()
+    );
+    let dir = Temp::new("two-hop");
+    let file = dir.0.join("data");
+    std::fs::write(&file, b"12345").unwrap();
+    a.giver.offer(Arc::new(LocalFs::new(&[file]))).unwrap();
+    let source = next_offer(&mut a).await;
+    let mut b = pair(Some(5)).await;
+    let denied = pair(Some(4)).await;
+    assert!(denied.giver.forward(source.clone()).is_none());
+    b.giver.forward(source.clone()).unwrap();
+    let offer = next_offer(&mut b).await;
+    let i = &offer.items()[0];
+    assert_eq!(
+        read_all(&mut offer.open(i.path.clone(), i.size, i.mtime))
+            .await
+            .unwrap(),
+        b"12345"
+    );
+    b.giver.restrict(false, false);
+    assert!(b.giver.forward(source.clone()).is_none());
+    a.taker.close();
+    assert!(!source.is_current());
+}
+
+#[tokio::test]
+async fn clipboard_batch_boundary() {
+    let dir = Temp::new("batch-limit");
+    let a = dir.0.join("a");
+    let b = dir.0.join("b");
+    let n = 80u64 << 20;
+    std::fs::File::create(&a).unwrap().set_len(n - 1).unwrap();
+    std::fs::write(&b, b"x").unwrap();
+    let pair = pair(Some(n)).await;
+    assert!(
+        pair.giver
+            .offer(Arc::new(LocalFs::new(std::slice::from_ref(&a))))
+            .is_some()
+    );
+    assert!(
+        pair.giver
+            .offer(Arc::new(LocalFs::new(&[a.clone(), b.clone()])))
+            .is_some()
+    );
+    std::fs::write(&b, b"xx").unwrap();
+    assert!(pair.giver.offer(Arc::new(LocalFs::new(&[a, b]))).is_none());
+    for size in [n - 1, n, n + 1] {
+        assert_eq!(
+            pair.taker
+                .handle(FileMsg::TextOffer { clip: 5, size })
+                .is_some(),
+            size <= n
+        );
+    }
 }

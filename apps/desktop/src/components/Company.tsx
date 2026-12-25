@@ -34,10 +34,10 @@ import {
 } from "./Icons";
 import { useLang } from "../lib/i18n";
 import { invoke } from "@tauri-apps/api/core";
-import { openSession, openTerminal, hostAction } from "../lib/actions";
+import { hostAction } from "../lib/actions";
 import { store, useStore } from "../lib/store";
-import { api } from "../lib/api";
-import { presetSettings } from "../lib/presets";
+
+
 import "./company.css";
 
 type Saved = {
@@ -392,6 +392,10 @@ export function Company() {
         return;
       }
     }
+    if (["desktop","terminal"].includes(selected.kind) && await call<boolean>("window.focus",selected)) {
+      if(panel) closePanel();
+      return;
+    }
     const res = await call<{
       id: string;
       server: string;
@@ -409,42 +413,12 @@ export function Company() {
       },
     });
     password("");
-    const { kind: business, route: line, target: dest } = selected;
+    const { kind: business, target: dest } = selected;
     if (business === "desktop" || business === "terminal") {
-      sessionStorage.setItem("snv.route." + res.server, line);
-      const cleanup = () => {
-        sessionStorage.removeItem("snv.route." + res.server);
-        const st = store.get();
-        if (st.selectedServer === res.server)
-          store.selectServer(st.servers[0].server);
-        void call("stop", { id: res.id }).catch(() => {});
-      };
       try {
-        const app = await api.appInfo();
-        const cfg = await api.serverSettings!.get();
-        store.configureServers(app, cfg, res.server);
-        store.setRoute("relayOnly");
-        await ready(res.server);
-        const opt = { server: res.server, pairing: res.pairing };
-        if (business === "terminal") await openTerminal(res.code, opt);
-        else await openSession(res.code, presetSettings("smooth", "h264"), opt);
-        const active = () =>
-          store
-            .get()
-            .sessions.some(
-              (x) => x.server === res.server && x.state !== "closed",
-            );
-        if (!active())
-          throw new Error("桌面或终端未启动，请检查目标电脑授权与系统权限");
-        const off = store.subscribe(() => {
-          if (!active()) {
-            off();
-            cleanup();
-          }
-        });
-        store.selectServer(cfg.server);
-      } catch (e) {
-        cleanup();
+        await call("window.open",{...selected,res});
+      } catch(e) {
+        await call("stop",{id:res.id}).catch(()=>{});
         throw e;
       }
     } else {

@@ -323,9 +323,11 @@ impl Broker {
             version,
             role,
             mut name,
-            mut os,
+            mut os,clipboard_v2,
         } = framing::decode_known(&buf).context("the first message must be Hello")?;
-        let mut hello = ServerHello::new(self.cfg.file_limit);
+        if clipboard_v2!=Some(true){airhand_link::enterprise::legacy(conn.remote_address().port());}
+        let limit=airhand_link::enterprise::policy(conn.remote_address().port()).map(|p|p.limit()).unwrap_or(self.cfg.file_limit);
+        let mut hello = ServerHello::new(limit);
         if role == Role::Observe && version == SIGNAL_VERSION {
             hello.observed = Some(registry::observed(&conn));
         }

@@ -111,6 +111,8 @@ pub fn watch() -> watch::Receiver<Vec<Relay>> {
     RELAYS.subscribe()
 }
 
+pub fn add_ephemeral(relay:Relay){RELAYS.send_modify(|list|list.push(relay));}
+pub fn remove_ephemeral(server:&str){RELAYS.send_modify(|list|list.retain(|r|r.server!=server));}
 pub fn apply(list: Vec<Relay>) {
     RELAYS.send_if_modified(|old| {
         if *old == list {

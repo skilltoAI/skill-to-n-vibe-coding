@@ -1,0 +1,180 @@
+//! One console process per authenticated device. Only inherited pipes transport launch data.
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value as V, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    io::{BufRead, Write},
+    process::{ChildStdin, Command, Stdio},
+    sync::{LazyLock, Mutex, OnceLock},
+};
+use tauri::{AppHandle, Manager};
+
+struct Window {
+    pid: u32,
+    token: String,
+    pipe: ChildStdin,
+    sessions: HashMap<String, (String, String)>,
+}
+static WINDOWS: LazyLock<Mutex<HashMap<String, Window>>> = LazyLock::new(Default::default);
+static INBOX: Mutex<VecDeque<V>> = Mutex::new(VecDeque::new());
+static URL: OnceLock<String> = OnceLock::new();
+pub fn child() -> bool {
+    std::env::args().nth(1).as_deref() == Some("--device-window")
+}
+pub fn url() -> Option<String> {
+    URL.get().cloned()
+}
+pub fn any() -> bool {
+    !WINDOWS.lock().unwrap().is_empty()
+}
+pub fn clear() {
+    WINDOWS.lock().unwrap().clear();
+}
+pub fn permitted(token: &str, server: Option<&str>) -> bool {
+    WINDOWS.lock().unwrap().values().any(|w| {
+        (server.is_none() || w.sessions.values().any(|(_, s)| Some(s.as_str()) == server))
+            && token == w.token
+    })
+}
+fn send(w: &mut Window, v: V) -> Result<()> {
+    writeln!(w.pipe, "{v}")?;
+    Ok(())
+}
+pub fn focus(target: &str, kind: &str) -> Result<bool> {
+    let mut map = WINDOWS.lock().unwrap();
+    if let Some(w) = map.get_mut(target) {
+        if let Some((_, server)) = w.sessions.get(kind).cloned() {
+            if !crate::config::relays::current()
+                .iter()
+                .any(|r| r.server == server)
+            {
+                return Ok(false);
+            }
+            send(w, json!({"focus":server}))?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+pub async fn open(
+    app: AppHandle,
+    target: String,
+    kind: String,
+    line: String,
+    res: V,
+) -> Result<()> {
+    ensure!(!child() && matches!(kind.as_str(), "desktop" | "terminal"));
+    let id = res["id"].as_str().context("session")?.to_owned();
+    let server = res["server"].as_str().context("server")?.to_owned();
+    let state = app.state::<crate::AppState>();
+    let base = state
+        .console
+        .get_or_try_init(|| crate::console::listen(app.clone()))
+        .await?;
+    let mut map = WINDOWS.lock().unwrap();
+    ensure!(
+        crate::config::relays::current()
+            .iter()
+            .any(|r| r.server == server),
+        "连接已结束"
+    );
+    if !map.contains_key(&target) {
+        let mut proc = Command::new(std::env::current_exe()?)
+            .arg("--device-window")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let pid = proc.id();
+        let mut pipe = proc.stdin.take().unwrap();
+        let output = proc.stdout.take().unwrap();
+        let key = target.clone();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(output)
+                .lines()
+                .map_while(|r| r.ok())
+            {
+                if let Some(k) = line.strip_prefix("SNV-END ") {
+                    let gone = WINDOWS
+                        .lock()
+                        .unwrap()
+                        .get_mut(&key)
+                        .filter(|w| w.pid == pid)
+                        .and_then(|w| w.sessions.remove(k));
+                    if let Some((id, _)) = gone {
+                        crate::company::end_device(id);
+                    }
+                }
+            }
+            let _ = proc.wait();
+            let mut map = WINDOWS.lock().unwrap();
+            if map.get(&key).is_some_and(|w| w.pid == pid) {
+                let w = map.remove(&key).unwrap();
+                drop(map);
+                for (id, _) in w.sessions.into_values() {
+                    crate::company::end_device(id);
+                }
+            }
+        });
+        let token = format!("/{:032x}", rand::random::<u128>());
+        let origin = base.rsplit_once('/').unwrap().0;
+        writeln!(pipe, "{origin}{token}")?;
+        map.insert(
+            target.clone(),
+            Window {
+                pid,
+                token,
+                pipe,
+                sessions: HashMap::new(),
+            },
+        );
+    }
+    let w = map.get_mut(&target).unwrap();
+    ensure!(!w.sessions.contains_key(&kind), "连接已打开");
+    let mut cfg = crate::config::server_config();
+    cfg.relays
+        .retain(|r| r.server == server || w.sessions.values().any(|(_, s)| s == &r.server));
+    send(
+        w,
+        json!({"kind":kind,"line":line,"res":res,"target":target,"cfg":cfg}),
+    )?;
+    w.sessions.insert(kind, (id, server));
+    Ok(())
+}
+pub fn start(app: AppHandle) {
+    std::thread::spawn(move || {
+        let input = std::io::stdin();
+        let mut lines = input.lock().lines();
+        if let Some(Ok(url)) = lines.next() {
+            if url.starts_with("ws://127.0.0.1:") {
+                let _ = URL.set(url);
+                crate::show_console_window(&app);
+                for line in lines.map_while(|r| r.ok()) {
+                    let Ok(v) = serde_json::from_str::<V>(&line) else {
+                        break;
+                    };
+                    if let Some(w) = app.get_webview_window(crate::CONSOLE) {
+                        let _ = w.unminimize();
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                    INBOX.lock().unwrap().push_back(v);
+                }
+            }
+        }
+        app.exit(0);
+    });
+}
+#[tauri::command]
+pub fn device_event(done: Option<String>) -> Option<V> {
+    if !child() {
+        return None;
+    }
+    if let Some(k) = done {
+        if matches!(k.as_str(), "desktop" | "terminal") {
+            println!("SNV-END {k}");
+            let _ = std::io::stdout().flush();
+        }
+        return None;
+    }
+    INBOX.lock().unwrap().pop_front()
+}

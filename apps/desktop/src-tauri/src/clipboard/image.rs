@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use super::{POLL, hash, retry_write, sequence, with_clipboard};
 
 const MAX_SIDE: usize = 16_384;
-const MAX_RGBA: usize = 64 << 20;
+const MAX_RGBA: usize = 256 << 20;
 
 fn rgba_len(width: usize, height: usize) -> Option<usize> {
     if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
@@ -101,6 +101,10 @@ impl Incoming {
         let data = offer
             .runtime()
             .block_on(while_current(read_png(file), changed, current))?;
+        if offer.utf8 {
+            let text=String::from_utf8(data).ok()?;
+            return retry_write(||!changed.has_changed().unwrap_or(true)&&current(),||super::set_text(&text).is_ok()).then(||hash(&text));
+        }
         let image = decode(&data)?;
         drop(data);
         let fingerprint = pixel_hash(&image);

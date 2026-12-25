@@ -323,7 +323,7 @@ impl Broker {
             version,
             role,
             mut name,
-            mut os,
+            mut os, ..
         } = framing::decode_known(&buf).context("the first message must be Hello")?;
         let mut hello = ServerHello::new(self.cfg.file_limit);
         if role == Role::Observe && version == SIGNAL_VERSION {

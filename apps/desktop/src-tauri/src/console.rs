@@ -54,7 +54,7 @@ impl Gate {
             .strip_prefix('/')
             .is_some_and(|t| same(t.as_bytes(), self.token.as_bytes()));
         let origin = req.headers().get(ORIGIN).and_then(|o| o.to_str().ok());
-        token_ok
+        (token_ok || target(req).is_ok_and(|s|crate::device_window::permitted(req.uri().path(),s.as_deref())))
             && origin.is_some_and(|o| {
                 CONSOLE_ORIGINS.contains(&o) || self.dev_origin.as_deref() == Some(o)
             })
