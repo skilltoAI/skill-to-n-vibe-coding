@@ -9,6 +9,14 @@
 
 mod image;
 
+#[tauri::command]
+pub fn copy_region(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {return Err("Expected PNG".into())};
+    let bitmap = image::decode(bytes).ok_or("Invalid screenshot")?;
+    with_clipboard(|c| c.set_image(bitmap)).map_err(|e|e.to_string())
+}
+
+
 // Windows 隐私屏保接收的也是不可信的 RGBA8 PNG，复用尺寸、分配和格式检查。
 #[cfg(windows)]
 pub(crate) use image::decode as decode_png;
@@ -450,6 +458,7 @@ fn reader() -> &'static ClipboardReader {
 /// 单个会话的同步状态。
 pub struct ClipSync {
     last_seq: u32,
+    preparing: bool,
     synced: Arc<AtomicU64>,
     /// 最近放进本机剪贴板的对方的文件：会话结束时还在剪贴板里的话拿掉
     applied: Mutex<Option<RemoteOffer>>,
@@ -460,6 +469,7 @@ impl ClipSync {
         // 从"当前状态"开始，只同步之后的变化
         Self {
             last_seq: sequence(),
+            preparing: false,
             synced: Arc::new(AtomicU64::new(0)),
             applied: Mutex::new(None),
         }
@@ -532,12 +542,18 @@ impl ClipSync {
 
 /// 控制端会话用它同步本机剪贴板（见 `airhand_link::controller::Frontend::Desktop`）
 impl airhand_link::controller::ClipboardSync for ClipSync {
+    fn pending_copy(&self) -> bool {
+        self.last_seq != sequence() || self.preparing
+    }
+    fn finished_copy(&mut self) { self.preparing=false; }
     fn reset(&mut self) {
         *self = Self::new();
     }
 
     fn poll(&mut self) -> Option<Clip> {
-        ClipSync::poll(self)
+        let value=ClipSync::poll(self);
+        self.preparing=value.is_some();
+        value
     }
 
     fn apply(&self, text: String) {

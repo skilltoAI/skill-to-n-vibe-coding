@@ -237,9 +237,11 @@ mod tests {
         }
     }
 
-    #[test]
+    #[tokio::test]
     #[ignore = "replaces the system clipboard; use an isolated desktop"]
-    fn system_clipboard_roundtrips_a_bitmap() {
+    async fn system_clipboard_roundtrips_a_bitmap() {
+        use airhand_link::controller::ClipboardSync;
+        let mut sync=super::super::ClipSync::new();
         #[cfg(windows)]
         super::super::require_test_station();
         let image = ImageData {
@@ -255,6 +257,17 @@ mod tests {
         else {
             panic!("expected a clipboard bitmap")
         };
+        assert!(sync.pending_copy());
+        let clip=tokio::time::timeout(std::time::Duration::from_secs(3),async {
+            loop {
+                if let Some(v)=ClipboardSync::poll(&mut sync){break v}
+                tokio::time::sleep(POLL).await;
+            }
+        }).await.unwrap();
+        assert!(matches!(clip,Clip::Image{..}));
+        assert!(sync.pending_copy());
+        sync.finished_copy();
+        assert!(!sync.pending_copy());
         assert_eq!(got, pixel_hash(&image));
         assert_eq!(decode(&png).unwrap().bytes, image.bytes);
     }

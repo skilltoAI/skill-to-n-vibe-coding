@@ -44,7 +44,7 @@ struct Client {
     inbound: HashMap<String, String>,
     vibe: HashMap<String, vibe_client::Link>,
     active: HashMap<String, tokio::task::AbortHandle>,
-    windows: HashMap<String,(String,String,String,String)>,
+    windows: HashMap<String,(String,String,String,String,Option<String>)>,
     media: HashMap<String, automation::media::Endpoint>,
     files: HashMap<String, Arc<Files>>,
     retry: HashMap<String, u64>,
@@ -206,8 +206,34 @@ pub(crate) fn end_device(id:String){
  if let Some(job)=job {job.abort();let _=a.call("stop",&json!({"id":id})).await;}
  });
 }
-fn close_all() {
-    crate::device_window::clear();
+pub(crate) fn retry_desktop(target:String,old:String,credential:String) {
+    tauri::async_runtime::spawn(async move {
+        let key=format!("desktop:{old}");
+        let a={
+            let mut c=CLIENT.lock().unwrap();
+            if c.offline || c.active.contains_key(&old) || c.retry.get(&key).is_some_and(|until|*until>now()) {return}
+            let Some(a)=c.auth.clone() else{return};
+            if !c.snapshot["devices"].as_array().is_some_and(|ds|ds.iter().any(|d|d["id"]==target && now().saturating_sub(d["last_seen"].as_u64().unwrap_or(0))<15)){return}
+            c.retry.insert(key.clone(),now()+45);
+            a
+        };
+        let result=async {
+            let (id,pwd)=access::peer(&a,&target,"desktop",None)?;
+            ensure!(id==credential,"授权已变更");
+            let request=serde_json::from_value(json!({"target":target,"kind":"desktop","route":"direct","credential":id}))?;
+            let res=launch(a,request,pwd,false).await?;
+            if crate::device_window::replace(&target,&old,&res).is_err(){
+                end_device(field(&res,"id")?.to_owned());
+            }
+            Ok::<_,anyhow::Error>(())
+        }.await;
+        let mut c=CLIENT.lock().unwrap();
+        if result.is_ok(){ c.retry.remove(&key); }else{ c.retry.insert(key,now()+5); }
+    });
+}
+fn close_all() {close_channels(false)}
+fn close_channels(offline:bool) {
+    if offline {crate::device_window::offline()}else{crate::device_window::clear()}
     automation::happy::clear();
     let mut c = CLIENT.lock().unwrap();
     c.generation += 1;
@@ -497,7 +523,9 @@ async fn attach(t: Ticket, ch: Channel, generation: u64, host: Option<AppHandle>
     let files = matches!(kind, "files" | "upload");
     let relay = ret["server"].as_str().map(String::from);
     if let Some(addr)=&relay{
-        c.windows.insert(id.clone(), (t.request.target.clone(),kind.to_string(),t.request.route.clone(),addr.clone()));
+        c.windows.insert(id.clone(), (t.request.target.clone(),kind.to_string(),t.request.route.clone(),addr.clone(),
+            (kind=="desktop" && t.request.route=="direct" && !t.request.temporary)
+                .then(||t.request.credential.clone())));
     }
     if media && out && ret["extension"] == true {
         c.media
@@ -771,7 +799,7 @@ async fn poll(app: AppHandle, mut a: Auth) {
             c.error = "登录已过期或已被撤销，请重新登录".into();
             break;
         } else if now().saturating_sub(last) > 30 && !CLIENT.lock().unwrap().offline {
-            close_all();
+            close_channels(true);
             let mut c = CLIENT.lock().unwrap();
             c.offline = true;
             c.snapshot = V::Null;
@@ -1030,9 +1058,9 @@ async fn dispatch(app: AppHandle, op: &str, data: V) -> Result<V> {
         "window.open" => {
             auth()?;
             let res=&data["res"];
-            let (target,kind,line,server)=CLIENT.lock().unwrap().windows.get(field(res,"id")?).cloned().context("会话已失效")?;
+            let (target,kind,line,server,retry)=CLIENT.lock().unwrap().windows.get(field(res,"id")?).cloned().context("会话已失效")?;
             ensure!(server==field(res,"server")?,"会话不匹配");
-            crate::device_window::open(app,target,kind,line,res.clone()).await?;
+            crate::device_window::open(app,target,kind,line,res.clone(),retry).await?;
             Ok(V::Null)
         }
         "start" => {

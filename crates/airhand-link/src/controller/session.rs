@@ -1174,6 +1174,7 @@ pub(super) async fn run(
             // 关闭同步时也要消费变化，否则重新打开时会把旧内容发过去
             let Some(got) = got else { continue };
             if files_out.paused() || !enabled.load(Ordering::Relaxed) {
+                clip.lock().unwrap().finished_copy();
                 continue;
             }
             match got {
@@ -1193,12 +1194,13 @@ pub(super) async fn run(
                 Clip::Files(paths) => {
                     let local = tokio::task::spawn_blocking(move || LocalFs::new(&paths)).await;
                     if let Ok(local) = local
-                        && !local.is_empty()
+                        && !local.is_empty() && enabled.load(Ordering::Relaxed) && !files_out.paused()
                     {
                         files_out.offer(Arc::new(local));
                     }
                 }
             }
+            clip.lock().unwrap().finished_copy();
         }
     };
 

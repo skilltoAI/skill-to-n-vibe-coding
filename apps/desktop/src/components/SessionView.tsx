@@ -1,3 +1,4 @@
+import { RegionShot } from "./RegionShot";
 import {
   type ReactNode,
   useCallback,
@@ -138,6 +139,7 @@ type Menu =
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
 
 export function SessionView({ s }: { s: RemoteSession }) {
+  const [shot, setShot] = useState(false);
   const hostMuteId = useId();
   // 订阅语言切换（文案直接用导入的 t）
   useT();
@@ -212,6 +214,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const st = s.stats;
   const live = s.state === "live";
+  useEffect(()=>{if(!live)setShot(false)},[live]);
   const notice = s.privacyWarning ? privacyHint(s) : s.notice && noticeText(s.notice, s.hostPlatform);
   const privacyLabel = s.privacyState === "screenOnly" ? t("privacy.screenOnly")
     : s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy");
@@ -515,6 +518,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
             )}
           </div>}
 
+          {live && s.mode === "desktop" && <button className="tb-btn icon" title={t("session.captureRegion")} aria-label={t("session.captureRegion")} onClick={()=>{setMenu(null); setShot(true)}}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg>
+          </button>}
           {s.mode === "desktop" && <div className="menu-anchor">
             <button
               className="tb-btn icon" aria-expanded={menu === "clipboard"}
@@ -803,6 +809,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
         }}
       >
+        {live && shot && <RegionShot finish={(message)=>{setShot(false);setToast(message)}}/>}
         {live && s.extension && s.extensionState !== "on" ? <ExtensionStatus s={s} />
           : !s.application ? <CanvasHost s={s} interactive={live} /> : live && (
           !s.appWindow ? <ApplicationPicker s={s} /> : detachedApp ? <DetachedApplication s={s} /> : (

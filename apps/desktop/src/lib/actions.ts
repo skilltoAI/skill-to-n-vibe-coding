@@ -67,7 +67,7 @@ export function watchLocalScreen(update: (size: ExtensionResolution) => void) {
  * 连接控制码为 `code` 的电脑，在主页上显示进度和错误，连上后打开一个会话标签。
  * 已经有这台电脑的标签：切过去（断开了就重新连接）。
  */
-export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { mode?: DesktopMode; extension?: ExtensionChoice } = {}): Promise<void> {
+export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { clipboardSync?:boolean; mode?: DesktopMode; extension?: ExtensionChoice } = {}): Promise<void> {
   const target = targetFor(opts);
   if (!target) return;
   const st = store.get();
@@ -111,6 +111,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   let s: RemoteSession;
   try {
     s = new RemoteSession(target, code, settings, saved, opts.pairing, mode, extension);
+    if(opts.clipboardSync===false)s.clipboardSync=false;
     attempt.session = s;
     await s.open();
   } catch (e) {

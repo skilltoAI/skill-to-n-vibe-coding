@@ -1255,6 +1255,7 @@ pub fn run() {
             virtual_display_gpus,
             app_action,
             clipboard_text,
+            clipboard::copy_region,
             set_fullscreen,
             window_fullscreen,
             warp_pointer,

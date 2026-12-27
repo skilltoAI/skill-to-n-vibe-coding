@@ -120,7 +120,7 @@ pub use receiver::{FromHost, HostReceiver};
 pub use session::{AvailableTerminal, NoticeView, SessionEvent, SessionUi, UiClosed};
 
 /// 桌面版检查本机剪贴板变化的间隔
-pub const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
+pub const CLIPBOARD_POLL: Duration = Duration::from_millis(75);
 
 /// 大块通道（剪贴板）最多排着这么多条：网络慢的时候再复制，丢掉的是这一次（之前排着的发完了就轮到下一次）
 const BULK_QUEUE: usize = 4;
@@ -172,6 +172,8 @@ pub enum Clip {
 pub trait ClipboardSync: Send + 'static {
     /// 切换观看权限时丢掉上一次同步状态，恢复后只转发新复制的内容。
     fn reset(&mut self);
+    fn pending_copy(&self) -> bool { false }
+    fn finished_copy(&mut self) {}
 
     /// 每隔 [`CLIPBOARD_POLL`] 调用一次，只取已完成的读取结果；不得执行或等待系统剪贴板 IO。
     fn poll(&mut self) -> Option<Clip>;
@@ -449,6 +451,7 @@ struct SessionHandle {
     task: AbortHandle,
     /// 桌面版：是否同步剪贴板
     clipboard: Option<Arc<AtomicBool>>,
+    reader: Option<Arc<Mutex<Box<dyn ClipboardSync>>>>,
     /// 每一路画面的帧什么时候到的：确认时带上（见 [`session::Arrivals`]）
     arrivals: Arc<Mutex<Vec<session::Arrivals>>>,
     /// 画面确认（控制数据报）
@@ -748,6 +751,10 @@ impl ControllerService {
             }
             Frontend::Browser => (session::Mode::Browser, None),
         };
+        let reader = match &mode {
+            session::Mode::Desktop{clip,..}=>Some(clip.clone()),
+            _=>None,
+        };
         let io = session::SessionIo {
             control: link.control,
             bulk: (link.bulk.0, bulk_rx, link.bulk.1),
@@ -787,6 +794,7 @@ impl ControllerService {
                 bulk: bulk_tx,
                 task: handle.abort_handle(),
                 clipboard,
+                reader,
                 arrivals,
                 feedback,
                 mic,
@@ -967,13 +975,25 @@ impl ControllerService {
             q.push_back(msg);
             return Ok(());
         }
-        if !s.files.awaiting_ready() {
+        // A paste can arrive before the first clipboard tick, while the OS is still
+        // producing a bitmap or while the file list is being prepared.
+        let reader = s.reader.clone().filter(|_| {
+            s.clipboard.as_ref().is_some_and(|c|c.load(Ordering::Relaxed))
+                && !s.files.paused()
+                && matches!(&msg, ControllerMsg::Input{events,..} if events.iter().any(|e|
+                    matches!(e,InputEvent::Key{code,down:true} if code=="KeyV" || code=="Insert")))
+        });
+        let pending=move || reader.as_ref().is_some_and(|r|r.lock().unwrap().pending_copy());
+        if !pending() && !s.files.awaiting_ready() {
             drop(held);
             return s.tx.send(msg);
         }
         *held = Some(VecDeque::from([msg]));
         let (files, held, tx) = (s.files.clone(), s.held.clone(), s.tx.clone());
         self.inner.rt.spawn(async move {
+            let _=tokio::time::timeout(HOLD_INPUT,async {
+                while pending(){tokio::time::sleep(Duration::from_millis(15)).await;}
+            }).await;
             if !files.await_ready(HOLD_INPUT).await {
                 debug!(
                     "the host didn't confirm the clipboard files in time, sending the input anyway"

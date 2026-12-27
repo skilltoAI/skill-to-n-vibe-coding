@@ -10,6 +10,7 @@ use std::{
 use tauri::{AppHandle, Manager};
 
 struct Window {
+    retry: Option<String>,
     pid: u32,
     token: String,
     pipe: ChildStdin,
@@ -52,7 +53,7 @@ pub fn focus(target: &str, kind: &str) -> Result<bool> {
     let mut map = WINDOWS.lock().unwrap();
     if let Some(w) = map.get_mut(target) {
         if let Some((_, server)) = w.sessions.get(kind).cloned() {
-            if !crate::config::relays::current()
+            if !(kind=="desktop" && w.retry.is_some()) && !crate::config::relays::current()
                 .iter()
                 .any(|r| r.server == server)
             {
@@ -70,6 +71,7 @@ pub async fn open(
     kind: String,
     line: String,
     res: V,
+    retry: Option<String>,
 ) -> Result<()> {
     ensure!(!child() && matches!(kind.as_str(), "desktop" | "terminal"));
     let id = res["id"].as_str().context("session")?.to_owned();
@@ -103,6 +105,18 @@ pub async fn open(
                 .lines()
                 .map_while(|r| r.ok())
             {
+                if let Some(old) = line.strip_prefix("SNV-FAILED ") {
+                    let session=WINDOWS.lock().unwrap().get(&key).filter(|w|w.pid==pid && w.retry.is_some())
+                        .and_then(|w|w.sessions.get("desktop").cloned());
+                    if let Some((id,addr))=session && old==addr {crate::company::end_device(id)}
+                }
+                if let Some(old) = line.strip_prefix("SNV-RETRY ") {
+                    let pair = WINDOWS.lock().unwrap().get(&key).filter(|w| w.pid==pid)
+                        .and_then(|w|Some((w.retry.clone()?,w.sessions.get("desktop")?.clone())));
+                    if let Some((credential,(id,server)))=pair && server==old {
+                        crate::company::retry_desktop(key.clone(),id,credential);
+                    }
+                }
                 if let Some(k) = line.strip_prefix("SNV-END ") {
                     let gone = WINDOWS
                         .lock()
@@ -133,6 +147,7 @@ pub async fn open(
         map.insert(
             target.clone(),
             Window {
+                retry: None,
                 pid,
                 token,
                 pipe,
@@ -147,9 +162,26 @@ pub async fn open(
         .retain(|r| r.server == server || w.sessions.values().any(|(_, s)| s == &r.server));
     send(
         w,
-        json!({"kind":kind,"line":line,"res":res,"target":target,"cfg":cfg}),
+        json!({"kind":kind,"line":line,"res":res,"target":target,"cfg":cfg,"recoverable":retry.is_some()}),
     )?;
+    if kind=="desktop" {w.retry=retry;}
     w.sessions.insert(kind, (id, server));
+    Ok(())
+}
+pub fn offline() {
+    WINDOWS.lock().unwrap().retain(|_,w|w.retry.is_some() && w.sessions.contains_key("desktop"));
+}
+pub fn replace(target:&str, old:&str, res:&V)->Result<()> {
+    let server=res["server"].as_str().context("server")?.to_owned();
+    let id=res["id"].as_str().context("id")?.to_owned();
+    let mut map=WINDOWS.lock().unwrap();
+    let w=map.get_mut(target).context("window closed")?;
+    let (previous,addr)=w.sessions.get("desktop").context("desktop closed")?.clone();
+    ensure!(previous==old && w.retry.is_some());
+    let mut cfg=crate::config::server_config();
+    cfg.relays.retain(|r|r.server==server || w.sessions.values().any(|(_,s)|s==&r.server));
+    send(w,json!({"kind":"desktop","line":"direct","target":target,"cfg":cfg,"res":res,"replace":addr,"recoverable":true}))?;
+    w.sessions.insert("desktop".into(),(id,server));
     Ok(())
 }
 pub fn start(app: AppHandle) {
@@ -168,7 +200,7 @@ pub fn start(app: AppHandle) {
                     let Ok(v) = serde_json::from_str::<V>(&line) else {
                         break;
                     };
-                    if let Some(w) = app.get_webview_window(crate::CONSOLE) {
+                    if v.get("replace").is_none() && let Some(w) = app.get_webview_window(crate::CONSOLE) {
                         let _ = w.unminimize();
                         let _ = w.show();
                         let _ = w.set_focus();
@@ -189,6 +221,14 @@ pub fn device_event(done: Option<String>) -> Option<V> {
         return None;
     }
     if let Some(k) = done {
+        if let Some(addr)=k.strip_prefix("failed:") && addr.parse::<std::net::SocketAddr>().is_ok() {
+            println!("SNV-FAILED {addr}");
+            let _=std::io::stdout().flush();
+        }
+        if let Some(addr)=k.strip_prefix("retry:") && addr.parse::<std::net::SocketAddr>().is_ok() {
+            println!("SNV-RETRY {addr}");
+            let _=std::io::stdout().flush();
+        }
         if matches!(k.as_str(), "desktop" | "terminal") {
             println!("SNV-END {k}");
             let _ = std::io::stdout().flush();
