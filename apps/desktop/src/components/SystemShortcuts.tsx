@@ -13,7 +13,7 @@ const MAC_NATIVE = api.kind === "desktop" && OS === "mac";
 let shortcutToken = 0;
 let attemptedPermission = false;
 
-function bindMacShortcuts(screen: HTMLElement, report: (status: ShortcutStatus) => void) {
+function bindMacShortcuts(screen: HTMLElement, popoutLabel: string | undefined, report: (status: ShortcutStatus) => void) {
   const doc = screen.ownerDocument;
   const window = doc.defaultView!;
   const abort = new AbortController();
@@ -30,7 +30,7 @@ function bindMacShortcuts(screen: HTMLElement, report: (status: ShortcutStatus) 
     if (!on) report("off");
     pending = pending.then(async () => {
       if (on && (id !== generation || !eligible())) return;
-      const ok = await invoke<boolean>("remote_shortcuts", { token, active: on, request }).catch(() => false);
+      const ok = await invoke<boolean>("remote_shortcuts", { token, active: on, request, popoutLabel }).catch(() => false);
       if (id === generation && on && eligible()) report(ok ? "locked" : "failed");
     });
   };
@@ -89,17 +89,17 @@ export function ShortcutPicker({ s }: { s: RemoteSession }) {
 }
 
 /** 主窗口和每个独立窗口只管自己的画面。仅观看、等首帧、重连时不占用快捷键。 */
-export function SystemShortcuts({ s, screen, fullscreen }: {
-  s: RemoteSession; screen: HTMLElement; fullscreen: boolean;
+export function SystemShortcuts({ s, screen, fullscreen, popoutLabel }: {
+  s: RemoteSession; screen: HTMLElement; fullscreen: boolean; popoutLabel?: string;
 }) {
   const t = useT();
   const [status, setStatus] = useState<ShortcutStatus>("off");
   const mode = !s.canCaptureKeyboard ? "local" : WINDOWED ? s.shortcutMode : "fullscreen";
   useLayoutEffect(() => {
     setStatus("off");
-    if (MAC_NATIVE && mode !== "local") return bindMacShortcuts(screen, setStatus);
+    if (MAC_NATIVE && mode !== "local") return bindMacShortcuts(screen, popoutLabel, setStatus);
     return pageFullscreen(screen.ownerDocument).bind(screen, mode, setStatus);
-  }, [screen, mode]);
+  }, [screen, mode, popoutLabel]);
 
   useLayoutEffect(() => {
     if (status !== "failed") return;
@@ -116,15 +116,30 @@ export function SystemShortcuts({ s, screen, fullscreen }: {
 }
 
 
-export function RemoteInputSources({ s }: { s: RemoteSession }) {
+const sourcePolls = new WeakMap<RemoteSession, { timer: number; readers: number }>();
+
+function pollInputSources(s: RemoteSession) {
+  let entry = sourcePolls.get(s);
+  if (!entry) {
+    const query = () => s.changeInputSource("Query");
+    query();
+    entry = { timer: window.setInterval(query, 1500), readers: 0 };
+    sourcePolls.set(s, entry);
+  }
+  const poll = entry;
+  poll.readers++;
+  return () => {
+    if (--poll.readers > 0) return;
+    window.clearInterval(poll.timer);
+    sourcePolls.delete(s);
+  };
+}
+
+export function RemoteInputSources({ s, screen = s.screen }: { s: RemoteSession; screen?: HTMLElement }) {
   const t = useT();
   const enabled = s.canSetInputSource;
   useLayoutEffect(() => {
-    if (!enabled) return;
-    const sync = () => s.changeInputSource("Query");
-    sync();
-    const interval = window.setInterval(sync, 1500);
-    return () => window.clearInterval(interval);
+    if (enabled) return pollInputSources(s);
   }, [enabled, s]);
   if (!enabled) return null;
   const state = s.inputSources;
@@ -135,9 +150,9 @@ export function RemoteInputSources({ s }: { s: RemoteSession }) {
   return (
     <div className="tb-right">
       <button className="tb-btn" type="button" title={current?.name ?? title} aria-label={title}
-        disabled={!current} onClick={() => { s.changeInputSource("Toggle"); s.focus(); }}>{label}</button>
+        disabled={!current} onClick={() => { s.changeInputSource("Toggle"); screen.focus({ preventScroll: true }); }}>{label}</button>
       <select className="tb-btn" aria-label={title} value={state?.current ?? ""}
-        onChange={event => { s.changeInputSource({ Select: event.target.value }); s.focus(); }}>
+        onChange={event => { s.changeInputSource({ Select: event.target.value }); screen.focus({ preventScroll: true }); }}>
         <option value="" disabled>{title}</option>
         {state?.sources.map(source => <option key={source.id} value={source.id}>{source.name}</option>)}
       </select>

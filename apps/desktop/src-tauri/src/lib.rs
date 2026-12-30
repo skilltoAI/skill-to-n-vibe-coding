@@ -1039,11 +1039,26 @@ fn clipboard_text() -> Result<String, Problem> {
 
 /// Enable capture only for this local WebView and its current remote canvas.
 #[tauri::command]
-async fn remote_shortcuts(window: tauri::WebviewWindow, token: u32, active: bool, request: bool) -> bool {
+async fn remote_shortcuts(
+    window: tauri::WebviewWindow,
+    popout_label: Option<String>,
+    token: u32,
+    active: bool,
+    request: bool,
+) -> bool {
     #[cfg(target_os = "macos")]
     {
+        let target = match popout_label {
+            Some(label) if window.label() == CONSOLE => {
+                let Some(popout) = popout::window(window.app_handle(), &label) else {
+                    return false;
+                };
+                popout
+            }
+            Some(_) => return false,
+            None => window.clone(),
+        };
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        let target = window.clone();
         if window.run_on_main_thread(move || {
             let _ = sender.send(mac_shortcuts::set(target, token, active, request));
         }).is_err() {
@@ -1053,7 +1068,7 @@ async fn remote_shortcuts(window: tauri::WebviewWindow, token: u32, active: bool
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (window, token, active, request);
+        let _ = (window, popout_label, token, active, request);
         false
     }
 }

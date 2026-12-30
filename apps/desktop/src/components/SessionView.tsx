@@ -56,6 +56,8 @@ import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { VirtualDisplayPanel, useVirtualDisplayFollow } from "./VirtualDisplayPanel";
 import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
 
+const restoreCanvasFocus = new WeakMap<RemoteSession, boolean>();
+
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -65,8 +67,20 @@ export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: 
     s.attach(el);
     s.setInteractive(interactive);
     s.screen.tabIndex = interactive ? 0 : -1;
-    if (interactive) s.focus();
+    const doc = el.ownerDocument;
+    const restore = () => {
+      if (!interactive || !doc.hasFocus() || restoreCanvasFocus.get(s) === false) return;
+      if (doc.querySelector('dialog[open], [aria-modal="true"]')) return;
+      if (doc.activeElement === doc.body || el.contains(doc.activeElement)) s.focus();
+    };
+    const win = doc.defaultView;
+    if (interactive) win?.addEventListener("focus", restore);
+    restore();
     return () => {
+      if (interactive) {
+        restoreCanvasFocus.set(s, s.screen.contains(doc.activeElement));
+        win?.removeEventListener("focus", restore);
+      }
       s.setInteractive(false);
       s.detach();
     };

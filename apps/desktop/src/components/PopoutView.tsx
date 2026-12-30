@@ -10,7 +10,7 @@ import type { RemoteSession } from "../lib/session";
 import { isDesktop, useSession, useSessionTitle, useStore } from "../lib/store";
 import { IconPopIn, IconWarn } from "./Icons";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
-import { SystemShortcuts } from "./SystemShortcuts";
+import { RemoteInputSources, SystemShortcuts } from "./SystemShortcuts";
 import { ApplicationStatus } from "./ApplicationPanel";
 import { RouteIndicator } from "./Route";
 
@@ -63,7 +63,8 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
         </span>
         {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={p} popout />}
-        <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />
+        <RemoteInputSources s={s} screen={p.screen} />
+        <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} popoutLabel={p.label} />
         <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)} />
         <button
           className="tb-btn icon"
