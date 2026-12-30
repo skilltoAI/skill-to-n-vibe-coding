@@ -216,7 +216,7 @@ fn cost(events: &[InputEvent]) -> usize {
 }
 
 /// 注入线程：按顺序注入，直到会话结束
-fn run<I: Inject>(mut injector: I, jobs: mpsc::Receiver<Job>, shared: &Shared) {
+fn run<I: Inject>(mut injector: I, jobs: mpsc::Receiver<Job>, shared: &Arc<Shared>) {
     while let Ok(job) = jobs.recv() {
         if shared.closed.load(Ordering::Acquire) {
             break;
@@ -253,7 +253,7 @@ fn inject<I: Inject>(
     injector: &mut I,
     events: &[InputEvent],
     displays: &[DisplayInfo],
-    shared: &Shared,
+    shared: &Arc<Shared>,
 ) {
     for event in events {
         if shared.closed.load(Ordering::Acquire) {
@@ -266,17 +266,14 @@ fn inject<I: Inject>(
         {
             #[cfg(target_os = "macos")]
             if let Some(out) = shared.source_out.get() {
-                let state = if crate::host::macos::input_allowed() {
-                    super::sources::perform(*_request, _command)
-                } else {
-                    airhand_proto::session::InputSourceState {
-                        request: *_request,
-                        current: None,
-                        sources: Vec::new(),
-                        error: Some("inputPermission".into()),
-                    }
-                };
-                let _ = out.send(&airhand_proto::session::HostMsg::InputSources(state));
+                let session = Arc::clone(shared);
+                let state =
+                    super::sources::perform_ordered(*_request, _command.clone(), move || {
+                        !session.closed.load(Ordering::Acquire)
+                    });
+                if !shared.closed.load(Ordering::Acquire) {
+                    let _ = out.send(&airhand_proto::session::HostMsg::InputSources(state));
+                }
             }
             continue;
         }

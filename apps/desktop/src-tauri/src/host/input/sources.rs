@@ -2,7 +2,51 @@
 //! owning input source's lifetime and are copied before leaving this module.
 
 use airhand_proto::session::{InputSource, InputSourceCommand, InputSourceState};
+use objc2::MainThreadMarker;
 use std::ffi::{CStr, c_char, c_void};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const MAIN_QUEUE_TIMEOUT: Duration = Duration::from_millis(500);
+
+fn failed(request: u32, error: &str) -> InputSourceState {
+    InputSourceState {
+        request,
+        current: None,
+        sources: Vec::new(),
+        error: Some(error.into()),
+    }
+}
+
+/// Serialize the state read or switch with subsequent key events. HIToolbox
+/// requires the main queue even for reading the current keyboard input source.
+pub(super) fn perform_ordered(
+    request: u32,
+    command: InputSourceCommand,
+    is_active: impl Fn() -> bool + Send + 'static,
+) -> InputSourceState {
+    let deadline = Instant::now() + MAIN_QUEUE_TIMEOUT;
+    let (send, receive) = mpsc::sync_channel(1);
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        let can_apply = || Instant::now() < deadline && is_active();
+        if !can_apply() {
+            return;
+        }
+        let Some(main_thread) = MainThreadMarker::new() else {
+            let _ = send.send(failed(request, "unavailable"));
+            return;
+        };
+        let state = if super::super::macos::input_allowed() {
+            perform(main_thread, request, &command, can_apply)
+        } else {
+            failed(request, "inputPermission")
+        };
+        let _ = send.send(state);
+    });
+    receive
+        .recv_timeout(MAIN_QUEUE_TIMEOUT)
+        .unwrap_or_else(|_| failed(request, "unavailable"))
+}
 
 type Cf = *const c_void;
 const UTF8: u32 = 0x0800_0100;
@@ -76,7 +120,12 @@ fn current() -> Option<String> {
     }
 }
 
-pub(super) fn perform(request: u32, command: &InputSourceCommand) -> InputSourceState {
+fn perform(
+    _main_thread: MainThreadMarker,
+    request: u32,
+    command: &InputSourceCommand,
+    can_apply: impl Fn() -> bool,
+) -> InputSourceState {
     let mut state = InputSourceState {
         request,
         current: current(),
@@ -156,6 +205,7 @@ pub(super) fn perform(request: u32, command: &InputSourceCommand) -> InputSource
         };
         match target {
             None => state.error = Some("missingSource".into()),
+            Some(_) if !can_apply() => state.error = Some("unavailable".into()),
             Some(i) => {
                 if TISSelectInputSource(handles[i]) != 0 {
                     state.error = Some("selectionFailed".into());
