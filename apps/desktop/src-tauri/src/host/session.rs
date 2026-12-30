@@ -734,6 +734,8 @@ impl Desktop {
     }
 
     fn enable_input(&mut self, injector: InjectorThread) {
+        #[cfg(target_os = "macos")]
+        injector.enable_sources(self.out.clone());
         self.injector = Some(injector);
         #[cfg(target_os = "linux")]
         if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
@@ -989,6 +991,7 @@ impl Platform for Desktop {
             shown: view.iter().map(|v| v.display).collect(),
             // 每个显示器一路：采集、编码各是各的（硬件编码器同时开不了那么多时自己退回软件编码）
             streams: MAX_STREAMS,
+            input_sources: cfg!(target_os = "macos"),
         }))?;
         // 门户的屏幕列表要等本机用户选好才有，先发 Hello，不让授权对话框阻塞握手。
         #[cfg(target_os = "linux")]

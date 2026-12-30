@@ -31,6 +31,8 @@ mod devices;
 #[cfg(test)]
 mod e2e;
 mod ephemeral;
+#[cfg(target_os = "macos")]
+mod mac_shortcuts;
 mod fullscreen;
 pub mod host;
 #[cfg(target_os = "macos")]
@@ -1035,6 +1037,27 @@ fn clipboard_text() -> Result<String, Problem> {
     clipboard::get_text().map_err(|_| Problem::NoClipboardText)
 }
 
+/// Enable capture only for this local WebView and its current remote canvas.
+#[tauri::command]
+async fn remote_shortcuts(window: tauri::WebviewWindow, token: u32, active: bool, request: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let target = window.clone();
+        if window.run_on_main_thread(move || {
+            let _ = sender.send(mac_shortcuts::set(target, token, active, request));
+        }).is_err() {
+            return false;
+        }
+        receiver.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, token, active, request);
+        false
+    }
+}
+
 /// 控制台窗口进入 / 退出全屏（各系统要额外处理的地方见 [`fullscreen`]）
 #[tauri::command]
 fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> Result<(), Problem> {
@@ -1257,6 +1280,7 @@ pub fn run() {
             clipboard_text,
             clipboard::copy_region,
             set_fullscreen,
+            remote_shortcuts,
             window_fullscreen,
             warp_pointer,
             popout_set_fullscreen,

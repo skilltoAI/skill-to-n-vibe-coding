@@ -71,6 +71,8 @@ struct Shared {
     queued: AtomicUsize,
     /// 会话结束了：排着的不再注入
     closed: AtomicBool,
+    #[cfg(target_os = "macos")]
+    source_out: std::sync::OnceLock<airhand_link::host::Outbox>,
 }
 
 /// 一个会话的注入线程（见模块说明）。丢掉时松开所有按键
@@ -85,6 +87,11 @@ pub struct InjectorThread {
 impl InjectorThread {
     pub fn new() -> Self {
         Self::spawn(Injector::new)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn enable_sources(&self, out: airhand_link::host::Outbox) {
+        let _ = self.shared.source_out.set(out);
     }
 
     #[cfg(windows)]
@@ -107,6 +114,8 @@ impl InjectorThread {
         let shared = Arc::new(Shared {
             queued: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            source_out: std::sync::OnceLock::new(),
         });
         let sh = shared.clone();
         let spawned = std::thread::Builder::new()
@@ -196,6 +205,10 @@ fn cost(events: &[InputEvent]) -> usize {
                 + match e {
                     InputEvent::Text { text } => text.len(),
                     InputEvent::Key { code, .. } => code.len(),
+                    InputEvent::InputSource {
+                        command: airhand_proto::session::InputSourceCommand::Select(id),
+                        ..
+                    } => id.len(),
                     _ => 0,
                 }
         })
@@ -245,6 +258,27 @@ fn inject<I: Inject>(
     for event in events {
         if shared.closed.load(Ordering::Acquire) {
             return;
+        }
+        if let InputEvent::InputSource {
+            request: _request,
+            command: _command,
+        } = event
+        {
+            #[cfg(target_os = "macos")]
+            if let Some(out) = shared.source_out.get() {
+                let state = if crate::host::macos::input_allowed() {
+                    super::sources::perform(*_request, _command)
+                } else {
+                    airhand_proto::session::InputSourceState {
+                        request: *_request,
+                        current: None,
+                        sources: Vec::new(),
+                        error: Some("inputPermission".into()),
+                    }
+                };
+                let _ = out.send(&airhand_proto::session::HostMsg::InputSources(state));
+            }
+            continue;
         }
         let display = display_for(event, displays);
         let InputEvent::Text { text } = event else {

@@ -572,8 +572,10 @@ export type SessionEvent =
       touch: boolean;
       /** 支持的系统操作 */
       actions: SystemAction[];
+      inputSources?: boolean;
     }
   | { type: "displays"; displays: DisplayInfo[]; current: number; shown: number[] }
+  | { type: "inputSources"; state: InputSourceState }
   | { type: "applications"; state: ApplicationState; windows: AppWindow[]; firstSeq: number }
   | {
       type: "stats";
@@ -632,7 +634,16 @@ export type MouseButton = "left" | "right" | "middle" | "back" | "forward";
 export type TouchPhase = "down" | "move" | "up" | "cancel";
 
 /** 与 airhand_proto::session::InputEvent 对应（以 type 区分） */
+export type InputSourceCommand = "Query" | "Toggle" | "Next" | { Select: string };
+export type InputSourceState = {
+  request: number;
+  current: string | null;
+  sources: { id: string; name: string; language: string }[];
+  error: string | null;
+};
+
 export type InputEvent =
+  | { type: "inputSource"; request: number; command: InputSourceCommand }
   /** 移到这个位置（0..1，相对第 stream 路画面；第 0 路不写） */
   | { type: "mouseMove"; x: number; y: number; stream?: number }
   /** 相对移动（被控端光标隐藏时，例如游戏里转视角）：鼠标的原始计数，约等于被控端的像素 */

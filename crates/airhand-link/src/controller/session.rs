@@ -260,7 +260,9 @@ pub enum SessionEvent {
         platform: Platform,
         touch: bool,
         actions: Vec<SystemAction>,
+        input_sources: bool,
     },
+    InputSources { state: airhand_proto::session::InputSourceState },
     /// 第 `stream` 路画面的编码器（重新）建好了
     Encoder {
         stream: u8,
@@ -830,8 +832,12 @@ pub(super) async fn run(
                         codecs: h.codecs.into_iter().filter(|c| c.is_known()).collect(),
                         platform: h.platform.or_linux(),
                         touch: h.touch,
+                        input_sources: h.input_sources,
                         actions: h.actions.into_iter().filter(|a| a.is_known()).collect(),
                     });
+                }
+                HostMsg::InputSources(state) => {
+                    let _ = out.event(SessionEvent::InputSources { state });
                 }
                 HostMsg::Applications {
                     state,
@@ -1595,6 +1601,7 @@ mod tests {
             codecs: vec![Codec::H265],
             platform: Platform::Android,
             touch: true,
+            input_sources: false,
             actions: vec![SystemAction::Back, SystemAction::QuickSettings],
         };
         let v = serde_json::to_value(&h).unwrap();

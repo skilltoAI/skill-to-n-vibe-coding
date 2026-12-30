@@ -1,3 +1,4 @@
+import { OS } from "./platform";
 import {aiServers} from "./aiServers"
 // 远程会话：输入采集 + 光标同步 + 自动重连；画面和声音在控制台的 Worker 里解码、绘制（见 console.ts）。
 //
@@ -31,6 +32,8 @@ import {
   type Command,
   type DisplayInfo,
   type InputEvent,
+  type InputSourceCommand,
+  type InputSourceState,
   type MouseMode,
   type Problem,
   type QualitySettings,
@@ -187,6 +190,27 @@ export class RemoteSession implements GamepadTarget {
   hostPlatform: Platform | null = null;
   /** 对方支持的系统操作（手机的返回、主页……）；电脑为空 */
   hostActions: SystemAction[] = [];
+  inputSourcesSupported = false;
+  inputSources: InputSourceState | null = null;
+  private inputSourceRequest = 0;
+  private latestSourceChange = 0;
+  inputSourceError: string | null = null;
+
+  get canSetInputSource() {
+    return this.inputSourcesSupported && !this.application && this.canCaptureKeyboard;
+  }
+
+  private sourceEvent(command: InputSourceCommand): InputEvent | null {
+    if (!this.canSetInputSource) return null;
+    const request = ++this.inputSourceRequest;
+    if (command !== "Query") this.latestSourceChange = request;
+    return { type: "inputSource", request, command };
+  }
+
+  changeInputSource(command: InputSourceCommand) {
+    const event = this.sourceEvent(command);
+    if (event) this.enqueue([event], true);
+  }
   encoder: EncoderState | null = null;
   stats = initialStats();
   /** 画面上方的提示（显示时才变成文字，见 messages.ts） */
@@ -255,7 +279,7 @@ export class RemoteSession implements GamepadTarget {
   swapCtrlCommand = false;
   onInputSettingsChange: ((s: RemoteSession) => void) | null = null;
   /** 系统快捷键只对本次连接生效（包括它的独立窗口），不影响其它电脑。 */
-  shortcutMode: ShortcutMode = "fullscreen";
+  shortcutMode: ShortcutMode = OS === "win" ? "focus" : "fullscreen";
 
   /** 变化计数，供 React useSyncExternalStore 使用 */
   version = 0;
@@ -413,7 +437,7 @@ export class RemoteSession implements GamepadTarget {
       },
     });
     this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
-    this.swapCtrlCommand = saved?.swapCtrlCommand ?? false;
+    this.swapCtrlCommand = saved?.swapCtrlCommand ?? (OS === "win");
     // 这台电脑上次用的鼠标模式（不算换：不用告诉谁）。之后用户换了（菜单、快捷键）：告诉对方画不画光标、记下来
     this.input.setMode(mode === "desktop" ? saved?.mouse ?? "auto" : "desktop", false);
     this.audio.onClock = (hostUs, localMs, appliedMs) => this.view.audioClock(hostUs, localMs, appliedMs);
@@ -449,6 +473,9 @@ export class RemoteSession implements GamepadTarget {
       this.applyCursor();
       this.emit();
     };
+    input.inputSourceEvent = (command) => this.sourceEvent(command);
+    input.hasInputSources = () => this.canSetInputSource;
+    input.forceMacInterrupt = () => OS === "win" && this.hostPlatform === "mac" && this.swapCtrlCommand;
     input.shouldSwapCtrlCommand = () => this.hostPlatform === "mac" && this.swapCtrlCommand;
     // 让对方"释放所有按键"时它也把手柄放回了原位：之后重新发一遍手柄现在的样子（按着不动的也得告诉它）
     input.onReleaseAll = () => {
@@ -502,6 +529,9 @@ export class RemoteSession implements GamepadTarget {
       if (this.attempt.accepts(gen)) this.onEvent(ev);
     };
     this.hostPlatform = null;
+    this.inputSourcesSupported = false;
+    this.inputSources = null;
+    this.inputSourceError = null;
     this.viewOnlyLocked = null;
     this.viewOnlyPending = false;
     this.stats = initialStats();
@@ -748,6 +778,12 @@ export class RemoteSession implements GamepadTarget {
 
   private onEvent(ev: SessionEvent) {
     switch (ev.type) {
+      case "inputSources":
+        if (!this.canSetInputSource || ev.state.request < (this.inputSources?.request ?? 0)) break;
+        this.inputSources = ev.state;
+        if (ev.state.request === this.latestSourceChange) this.inputSourceError = ev.state.error;
+        this.emit();
+        break;
       case "hello":
         this.state = "live";
         this.hostName = ev.hostname;
@@ -759,6 +795,7 @@ export class RemoteSession implements GamepadTarget {
           this.pushSettings();
         }
         this.hostActions = ev.actions;
+        this.inputSourcesSupported = ev.inputSources === true;
         // iPhone / iPad 只能看（iOS 不允许别的应用注入触摸）：说一声，免得以为是出了问题
         if (ev.platform === "ios") {
           this.viewOnlyLocked = true;

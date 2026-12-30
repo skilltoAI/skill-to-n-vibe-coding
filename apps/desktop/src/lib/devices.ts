@@ -42,7 +42,7 @@ export function remember(
     lastUsed: now,
     quality: seen.quality ?? old?.quality ?? null,
     mouse: seen.mouse ?? old?.mouse ?? null,
-    swapCtrlCommand: seen.swapCtrlCommand ?? old?.swapCtrlCommand ?? false,
+    swapCtrlCommand: seen.swapCtrlCommand ?? old?.swapCtrlCommand,
     // 对方的公钥：连上时确认过的（第一次连上、或者用户信任了新的身份）代替旧的
     hostKey: seen.hostKey ?? old?.hostKey ?? null,
   };

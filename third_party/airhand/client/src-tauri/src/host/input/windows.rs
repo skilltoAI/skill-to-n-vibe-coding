@@ -265,6 +265,7 @@ impl WinInjector {
                 InputEvent::ReleaseAll => release(&mut shared, &mut self.own, &mut self.batch),
                 InputEvent::Touch { .. }
                 | InputEvent::System { .. }
+                | InputEvent::InputSource { .. }
                 | InputEvent::Gamepad { .. }
                 | InputEvent::GamepadRemoved { .. } => {}
             }

@@ -9,6 +9,7 @@ function fakeCanvas() {
   const canvas: any = {
     addEventListener(name: string, fn: (e: any) => void) { handlers.set(name, fn); },
     focus() {},
+    dispatchEvent() {},
     setPointerCapture() {},
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
     requestPointerLock(options?: any) { locks.push(options); return Promise.resolve(); },
@@ -482,8 +483,7 @@ test("游戏模式：一直锁定、只发移动量，不管对方的光标；�
     { type: "mouseDelta", dx: 3, dy: -1 },
     { type: "mouseButton", button: "left", down: true },
     { type: "mouseButton", button: "left", down: false },
-    { type: "key", code: "Escape", down: true },
-    { type: "key", code: "Escape", down: false },
+    { type: "releaseAll" },
     { type: "mouseDelta", dx: 2, dy: 0 },
   ]);
 
@@ -529,6 +529,7 @@ test("全屏时 Esc 交给了网页：锁定时短按照常发给对方，长按
   // 短按：发给对方（游戏要用），不解除
   fire("keydown", ESC);
   t.mock.timers.tick(500);
+  assert.deepEqual(batches.flat(), []);
   fire("keyup", ESC);
   t.mock.timers.tick(1000);
   await Promise.resolve();
@@ -536,7 +537,7 @@ test("全屏时 Esc 交给了网页：锁定时短按照常发给对方，长按
   assert.deepEqual(batches.flat(), escEdges);
   batches.length = 0;
 
-  // 长按：按下照常发，按够 1 秒解除；从按下到松开都不发自动重复
+  // 长按只在本地解除，不发送 Esc。
   fire("keydown", ESC);
   fire("keydown", { ...ESC, repeat: true });
   t.mock.timers.tick(999);
@@ -549,7 +550,7 @@ test("全屏时 Esc 交给了网页：锁定时短按照常发给对方，长按
   fire("keydown", { ...ESC, repeat: true });
   fire("keyup", ESC);
   await Promise.resolve();
-  assert.deepEqual(batches.flat(), escEdges);
+  assert.deepEqual(batches.flat(), [{ type: "releaseAll" }]);
   input.dispose();
 });
 
@@ -575,5 +576,53 @@ test("长按 Esc 也能放开自动锁定（被控端光标隐藏着），点一
 
   fire("pointerdown", click);
   assert.equal(input.locked, true);
+  input.dispose();
+});
+
+test("左 Shift 直切、右 Shift 正常、Ctrl+空格在映射前循环", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { canvas, fire } = fakeCanvas();
+  const sent: unknown[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  input.shouldSwapCtrlCommand = () => true;
+  input.hasInputSources = () => true;
+  input.inputSourceEvent = command => ({ type: "inputSource", request: 1, command });
+  const down = (code: string, flags = {}) => fire("keydown", { code, ...flags });
+  const up = (code: string) => fire("keyup", { code });
+
+  down("ShiftLeft");
+  up("ShiftLeft");
+  down("ShiftRight");
+  up("ShiftRight");
+  down("ControlLeft", { ctrlKey: true });
+  down("Space", { ctrlKey: true });
+  up("Space");
+  up("ControlLeft");
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "inputSource", request: 1, command: "Toggle" },
+    { type: "key", code: "ShiftRight", down: true },
+    { type: "key", code: "ShiftRight", down: false },
+    { type: "inputSource", request: 1, command: "Next" },
+  ]);
+
+  down("ShiftLeft");
+  down("KeyA", { shiftKey: true });
+  up("KeyA");
+  up("ShiftLeft");
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "key", code: "ShiftLeft", down: true },
+    { type: "key", code: "KeyA", down: true },
+    { type: "key", code: "KeyA", down: false },
+    { type: "key", code: "ShiftLeft", down: false },
+  ]);
+  down("ShiftLeft");
+  fire("blur", {});
+  up("ShiftLeft");
+  t.mock.timers.tick(300);
+  await Promise.resolve();
+  assert.deepEqual(sent, [{ type: "releaseAll" }]);
   input.dispose();
 });

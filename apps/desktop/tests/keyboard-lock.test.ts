@@ -232,7 +232,7 @@ test("窗口模式沿用 RemoteInput：组合键按顺序发送，窗口失焦�
   t.mock.timers.tick(1000);
   await settle();
   assert.equal(page.windowedLocked, false);
-  assert.deepEqual(sent, ["Escape+", "Escape-", "Escape+", "release"]);
+  assert.deepEqual(sent, ["Escape+", "Escape-", "release"]);
   screen.focus();
   await settle();
   assert.equal(page.windowedLocked, false);

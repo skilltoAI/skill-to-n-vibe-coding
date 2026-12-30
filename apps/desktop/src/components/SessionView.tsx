@@ -50,7 +50,7 @@ import {
 import { Popover } from "./Popover";
 import { RouteIndicator } from "./Route";
 import { SessionOverlay } from "./SessionOverlay";
-import { ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
+import { RemoteInputSources, ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { VirtualDisplayPanel, useVirtualDisplayFollow } from "./VirtualDisplayPanel";
@@ -294,6 +294,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         </div>
 
         <div className="tb-right">
+          <RemoteInputSources s={s} />
           <SystemShortcuts s={s} screen={s.screen} fullscreen={immersive} />
           {live && s.viewOnlyLocked === false ? (
             <button type="button" className={`tb-btn ${s.viewOnly ? "" : "icon"}`}

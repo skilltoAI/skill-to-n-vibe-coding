@@ -25,6 +25,8 @@ class PageFullscreen {
   private windowed = false;
   private entering?: Promise<void>;
   private focused = false;
+  private activeScreen?: HTMLElement;
+  private suspended = new WeakSet<HTMLElement>();
   private request?: Promise<void>;
   private status: ShortcutStatus = "off";
   private notify?: (status: ShortcutStatus) => void;
@@ -84,8 +86,9 @@ class PageFullscreen {
   }
 
   private syncLock() {
-    if (!this.focused || !this.doc.fullscreenElement || !(this.immersive || this.windowed)) return this.unlock();
-    if (this.request || !this.keyboard) return;
+    if (!this.focused || (this.activeScreen && this.suspended.has(this.activeScreen)) || !this.doc.fullscreenElement || !(this.immersive || this.windowed)) return this.unlock();
+    if (this.request) return;
+    if (!this.keyboard) return this.report("failed");
     const request = this.keyboard.lock();
     this.request = request;
     // 失焦时 unlock() 也取消尚未完成的请求；旧请求的结果不能覆盖新会话。
@@ -103,7 +106,13 @@ class PageFullscreen {
     return !this.immersive && this.windowed && this.status === "locked";
   }
 
-  /** 长按 Esc 放开，到下次点击前不会再锁。 */
+  /** 长按 Esc 放开，到窗口重新激活或点击画面时恢复。 */
+  suspend(screen: HTMLElement) {
+    this.suspended.add(screen);
+    if (this.activeScreen === screen) this.unlock();
+  }
+
+  /** 结束窗口模式的键盘锁。 */
   releaseWindowed() {
     if (!this.windowed) return;
     this.windowed = false;
@@ -119,6 +128,7 @@ class PageFullscreen {
     const abort = new AbortController();
     const { signal } = abort;
     this.notify = notify;
+    this.activeScreen = screen;
     const blur = () => {
       this.focused = false;
       this.unlock();
@@ -131,19 +141,21 @@ class PageFullscreen {
     // 触摸在抬起时才有用户激活。RemoteInput 已经在按下时把焦点放到了画面上。
     const activate = (e: PointerEvent) => {
       if (e.type !== (e.pointerType === "mouse" ? "pointerdown" : "pointerup")) return;
+      this.suspended.delete(screen);
       sync();
-      if (!this.focused || this.immersive || this.request) return;
+      if (mode !== "focus" || !this.focused || this.immersive || this.request) return;
       if (!this.keyboard || !doc.documentElement.requestFullscreen) return this.report("failed");
       this.windowed = true;
       void this.enter();
     };
-    if (mode === "focus") {
-      screen.addEventListener("pointerdown", activate, { signal });
-      screen.addEventListener("pointerup", activate, { signal });
-    }
+    screen.addEventListener("pointerdown", activate, { signal });
+    screen.addEventListener("pointerup", activate, { signal });
     screen.addEventListener("focusin", sync, { signal });
     screen.addEventListener("focusout", blur, { signal });
-    win.addEventListener("focus", sync, { signal });
+    win.addEventListener("focus", () => {
+      if (screen.contains(doc.activeElement)) this.suspended.delete(screen);
+      sync();
+    }, { signal });
     win.addEventListener("blur", blur, { signal });
     win.addEventListener("pagehide", blur, { signal });
     doc.addEventListener("visibilitychange", sync, { signal });
@@ -153,6 +165,7 @@ class PageFullscreen {
       abort.abort();
       this.unbind = undefined;
       this.notify = undefined;
+      this.activeScreen = undefined;
       blur();
       this.releaseWindowed();
     };

@@ -344,6 +344,9 @@ pub enum HostMsg {
         #[n(1)]
         locked: bool,
     },
+    /// Only sent in reply to a negotiated input source request.
+    #[n(26)]
+    InputSources(#[n(0)] InputSourceState),
 }
 
 /// 只改 Airhand 的虚拟屏。0 × 0 跟随主屏（独立扩展屏保留握手尺寸）。
@@ -610,6 +613,7 @@ impl HostMsg {
             | HostMsg::Privacy { .. }
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
+            | HostMsg::InputSources(_)
             | HostMsg::VirtualDisplay(_)
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
@@ -801,6 +805,8 @@ pub struct HostHello {
     /// 只能看一个
     #[cbor(n(10), default)]
     pub streams: u8,
+    #[cbor(n(11), default)]
+    pub input_sources: bool,
 }
 
 impl HostHello {
@@ -1360,6 +1366,47 @@ pub enum InputEvent {
         #[n(0)]
         pad: u8,
     },
+    #[n(11)]
+    InputSource {
+        #[n(0)]
+        request: u32,
+        #[n(1)]
+        command: InputSourceCommand,
+    },
+}
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum InputSourceCommand {
+    #[n(0)]
+    Query,
+    #[n(1)]
+    Toggle,
+    #[n(2)]
+    Next,
+    #[n(3)]
+    Select(#[n(0)] String),
+}
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct InputSource {
+    #[n(0)]
+    pub id: String,
+    #[n(1)]
+    pub name: String,
+    #[n(2)]
+    pub language: String,
+}
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct InputSourceState {
+    #[n(0)]
+    pub request: u32,
+    #[n(1)]
+    pub current: Option<String>,
+    #[n(2)]
+    pub sources: Vec<InputSource>,
+    #[n(3)]
+    pub error: Option<String>,
 }
 
 impl InputEvent {
@@ -1422,6 +1469,49 @@ impl InputEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_source_negotiation_keeps_old_hello_decodable() {
+        #[derive(Decode)]
+        struct OldHello {
+            #[n(0)]
+            hostname: String,
+            #[n(10)]
+            streams: u8,
+        }
+
+        let hello = HostHello {
+            hostname: "Mac".into(),
+            os: "macOS".into(),
+            version: "2.4.5".into(),
+            displays: vec![],
+            current_display: 0,
+            codecs: vec![],
+            platform: Platform::Mac,
+            touch: false,
+            actions: vec![],
+            shown: vec![],
+            streams: 1,
+            input_sources: true,
+        };
+        let mut bytes = minicbor::to_vec(hello).unwrap();
+        let decoded = minicbor::decode::<OldHello>(&bytes).unwrap();
+        assert_eq!((decoded.hostname.as_str(), decoded.streams), ("Mac", 1));
+        assert_eq!(bytes[0], 0x8c);
+        assert_eq!(bytes.pop(), Some(0xf5));
+        bytes[0] = 0x8b;
+        assert!(!minicbor::decode::<HostHello>(&bytes).unwrap().input_sources);
+
+        let event: InputEvent = serde_json::from_value(serde_json::json!({
+            "type": "inputSource", "request": 42, "command": { "Select": "abc" }
+        }))
+        .unwrap();
+        let bytes = minicbor::to_vec(event).unwrap();
+        assert!(matches!(
+            minicbor::decode::<InputEvent>(&bytes).unwrap(),
+            InputEvent::InputSource { request: 42, command: InputSourceCommand::Select(ref id) } if id == "abc"
+        ));
+    }
 
     #[test]
     fn coalesce_keeps_order_and_sums_deltas() {
@@ -1632,6 +1722,7 @@ mod tests {
             actions: vec![SystemAction::Unknown(40), SystemAction::Home],
             shown: vec![0],
             streams: 9,
+            input_sources: false,
         };
         let back: HostHello = minicbor::decode(&minicbor::to_vec(&hello).unwrap()).unwrap();
         assert_eq!(back.codecs, hello.codecs);

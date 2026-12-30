@@ -11,6 +11,8 @@ mod keymap;
 mod mackeys;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod sources;
 mod thread;
 #[cfg(target_os = "linux")]
 mod wayland;

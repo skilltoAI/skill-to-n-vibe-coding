@@ -1,3 +1,4 @@
+import type { InputSourceCommand } from "./api";
 // 输入：把本机的鼠标、键盘变成发给被控端的输入事件，合并后成批发送。
 // 断开 / 换了会话之后，还没发出去的输入全部丢掉：延迟的定时器绝不能把旧输入发给新的会话。
 //
@@ -32,7 +33,7 @@
 // 怎么放开鼠标（解除锁定）：
 // * 浏览器自己的 Esc：只在 Esc 没被键盘锁定时有用。全屏时默认锁定整个键盘（见 keyboard-lock.ts），
 //   Esc 交给网页、发给对方（游戏要用），浏览器不再用它解除锁定，而这时指针也碰不到顶端、叫不出工具栏；
-// * 所以锁定时长按 Esc（ESC_HOLD_MS）由这里自己解除：短按照常马上发给对方，按住期间不发自动重复。
+// * 所以锁定时长按 Esc（ESC_HOLD_MS）由这里自己解除：短按在松开时发给对方，长按只在本地生效。
 //   Windows 窗口模式下还会放开系统快捷键（见 keyboard-lock.ts）。
 // 放开之后：自动模式到下一次点击之前不再自动锁定，游戏模式点一下画面重新锁定。
 //
@@ -119,6 +120,26 @@ export class RemoteInput {
   /** 上一次发绝对坐标时指针的位置（网页坐标），见 repoint */
   private lastPointer: Point | null = null;
   private pressed = new Set<string>();
+  forceMacInterrupt: (() => boolean) | null = null;
+  hasInputSources: (() => boolean) | null = null;
+  inputSourceEvent: ((command: InputSourceCommand) => InputEvent | null) | null = null;
+  private pendingModifier: string | null = null;
+  private modifierTimer: ReturnType<typeof setTimeout> | undefined;
+
+  private cancelModifier() {
+    clearTimeout(this.modifierTimer);
+    this.modifierTimer = undefined;
+    const code = this.pendingModifier;
+    this.pendingModifier = null;
+    return code;
+  }
+
+  private flushModifier() {
+    const code = this.cancelModifier();
+    if (!code) return;
+    this.pressed.add(code);
+    this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
+  }
   shouldSwapCtrlCommand: (() => boolean) | null = null;
   /** 一组按键全部松开前沿用按下时的映射，避免切换开关后松开了另一个键 */
   private swapForChord = false;
@@ -158,6 +179,7 @@ export class RemoteInput {
   private frac = { x: 0, y: 0 };
   /** 锁定时按下了 Esc、还没松开：不发它的自动重复 */
   private escHeld = false;
+  private keyboardSuspended = false;
   /** 按住 Esc 够久就解除锁定的定时器 */
   private escTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -189,6 +211,7 @@ export class RemoteInput {
     if (!v) {
       this.cursor.leave();
       this.cancelEscHold();
+      this.cancelModifier();
       this.unlock();
       this.swallowing = false;
     }
@@ -270,11 +293,13 @@ export class RemoteInput {
     this.userUnlocked = false;
     this.swallowing = false;
     this.cancelEscHold();
+    this.cancelModifier();
     this.unlock();
   }
   dispose() { this.reset(); this.abort.abort(); }
   releaseAll() {
     this.cancelEscHold();
+    this.cancelModifier();
     this.pressed.clear();
     this.swallowed.clear();
     this.buttons = 0;
@@ -381,13 +406,13 @@ export class RemoteInput {
     this.escHeld = true;
     this.escTimer = setTimeout(() => {
       this.escTimer = undefined;
-      // 这期间可能已经解除了（例如游戏打开菜单，光标出现了）
+      this.keyboardSuspended = true;
       if (this.relative) this.release();
-      const page = this.doc && pageFullscreen(this.doc);
-      if (page?.windowedLocked) {
-        this.canvas.blur(); // 触发下面的 releaseAll；下次点画面才重新接管
-        page.releaseWindowed();
+      if (this.doc) {
+        pageFullscreen(this.doc).suspend(this.canvas);
+        this.canvas.dispatchEvent(new Event("snv-keyboard-release"));
       }
+      this.releaseAll();
     }, ESC_HOLD_MS);
   }
   private cancelEscHold() {
@@ -524,10 +549,13 @@ export class RemoteInput {
       // 切到别的程序或系统收回键盘锁时，画面元素不一定收到 blur / keyup。
       const releaseHeld = () => {
         this.cursor.leave();
-        if (!this.pressed.size && !this.buttons && !this.swallowed.size) return;
+        if (!this.pendingModifier && !this.escHeld && !this.pressed.size && !this.buttons && !this.swallowed.size) return;
         this.releaseAll();
       };
       doc.defaultView?.addEventListener("blur", releaseHeld, { signal });
+      doc.defaultView?.addEventListener("focus", () => {
+        if (c.contains(doc.activeElement)) this.keyboardSuspended = false;
+      }, { signal });
       doc.addEventListener("visibilitychange", () => { if (doc.hidden) releaseHeld(); }, { signal });
       doc.addEventListener("fullscreenchange", () => { if (!doc.fullscreenElement) releaseHeld(); }, { signal });
       doc.addEventListener("pointerlockchange", () => this.onLockChange(), { signal });
@@ -545,6 +573,12 @@ export class RemoteInput {
     on("pointerdown", e => {
       if (!this._interactive) return;
       e.preventDefault(); this.focus();
+      this.keyboardSuspended = false;
+      this.flushModifier();
+      if (c.hasAttribute?.("data-recover-shortcuts")) {
+        this.swallowing = true;
+        return;
+      }
       // 游戏模式没锁定：这一下只是锁定，从按下到松开都不发给对方（游戏里点一下可能就是开枪、选中东西）
       if (this.gamePaused) {
         this.swallowing = true;
@@ -588,14 +622,48 @@ export class RemoteInput {
     }, { passive: false });
     on("paste", e => { if (this._interactive) this.onPaste?.(e); });
     on("keydown", e => {
-      if (!this._interactive) return;
+      if (!this._interactive || this.keyboardSuspended) return;
       // 粘贴键：不拦住浏览器，它接着触发 paste 事件（见 onPaste）；这个键放到它后面发
       const paste = this.onPaste !== null && !e.repeat && isPasteKey(e);
       if (!paste) e.preventDefault();
       e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
+      if (this.swallowed.has(code)) return;
+      if (this.pendingModifier === code && e.repeat) return;
+      if (this.pendingModifier?.startsWith("Control") && code === "Space" && e.ctrlKey
+        && !e.shiftKey && !e.altKey && !e.metaKey) {
+        const event = this.inputSourceEvent?.("Next");
+        if (event) {
+          const control = this.cancelModifier();
+          if (control) this.swallowed.add(control);
+          this.swallowed.add(code);
+          this.enqueue([event], true);
+          return;
+        }
+      }
+      this.flushModifier();
       if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
+      if (!this.pressed.size && !this.buttons && !e.repeat && this.hasInputSources?.()
+        && !e.altKey && !e.metaKey
+        && ((code === "ShiftLeft" && !e.ctrlKey) || (code.startsWith("Control") && !e.shiftKey))) {
+        this.pendingModifier = code;
+        if (code === "ShiftLeft") this.modifierTimer = setTimeout(() => this.flushModifier(), 300);
+        return;
+      }
+      if (code === "KeyC" && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && this.forceMacInterrupt?.()) {
+        if (e.repeat) return;
+        const held = [...this.pressed].filter(key => MODIFIERS.has(key)).map(key => this.outgoingCode(key));
+        const edges = (keys: string[], down: boolean): InputEvent[] => keys.map(key => ({ type: "key", code: key, down }));
+        this.swallowed.add(code);
+        this.enqueue([
+          ...edges([...held].reverse(), false),
+          ...edges(["ControlLeft", code], true),
+          ...edges([code, "ControlLeft"], false),
+          ...edges(held, true),
+        ], true);
+        return;
+      }
       if (paste) {
         this.pressed.add(code);
         setTimeout(() => this.enqueue([{ type: "key", code, down: true }], true), 0);
@@ -606,10 +674,9 @@ export class RemoteInput {
         this.swallowed.add(code);
         return;
       }
-      // 锁定时的 Esc（全屏时浏览器不再用它解除锁定）：照常发给对方，按住够久就解除，松开之前不发自动重复
-      if (code === "Escape" && (this.escHeld || this.locked || (doc && pageFullscreen(doc).windowedLocked))) {
-        if (e.repeat) return;
-        this.holdEsc();
+      if (code === "Escape" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        if (!e.repeat && !this.escHeld && !this.pressed.has(code)) this.holdEsc();
+        return;
       }
       if (IS_MAC && code === "CapsLock") return this.tapCaps();
       if (e.repeat && !this.pressed.has(code)) return;
@@ -617,14 +684,29 @@ export class RemoteInput {
       this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
     });
     on("keyup", e => {
-      if (!this._interactive) return;
+      if (!this._interactive || this.keyboardSuspended) return;
       e.preventDefault(); e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
       if (this.swallowed.delete(code)) return;
-      if (code === "Escape") this.cancelEscHold();
+      if (this.pendingModifier === code) {
+        this.cancelModifier();
+        const event = code === "ShiftLeft" ? this.inputSourceEvent?.("Toggle") : null;
+        const outgoing = this.outgoingCode(code);
+        this.enqueue(event ? [event] : [
+          { type: "key", code: outgoing, down: true },
+          { type: "key", code: outgoing, down: false },
+        ], true);
+        return;
+      }
+      if (code === "Escape" && this.escHeld) {
+        this.cancelEscHold();
+        this.enqueue([{ type: "key", code, down: true }, { type: "key", code, down: false }], true);
+        return;
+      }
       if (IS_MAC && code === "CapsLock") return this.tapCaps();
-      this.pressed.delete(code);
+      const wasPressed = this.pressed.delete(code);
+      if (!wasPressed && !(IS_MAC && META_KEYS.has(code))) return;
       const events: InputEvent[] = [];
       if (IS_MAC && META_KEYS.has(code)) {
         for (const held of this.pressed) {

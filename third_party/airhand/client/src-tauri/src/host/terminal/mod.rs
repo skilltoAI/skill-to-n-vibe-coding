@@ -188,6 +188,7 @@ impl Platform for TerminalSession {
             actions: Vec::new(),
             shown: Vec::new(),
             streams: 0,
+            input_sources: false,
         }))?;
         Ok(())
     }
